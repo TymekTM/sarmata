@@ -335,7 +335,7 @@ fn lex_chars(chars: &[char], line: usize, col_off: usize, out: &mut Vec<Token>) 
                 )
             };
             let k = if is_float {
-                // Ułamek ponad miarę f64 Rust czyta jako nieskończoność, a tej C nie zapisze.
+                // Ułamek ponad miarę f64 Rust czyta jako nieskończoność, a tej C++ nie zapisze.
                 match raw.replace(',', ".").parse::<f64>() {
                     Ok(f) if f.is_finite() => K::Float(f),
                     _ => return Err(too_big()),

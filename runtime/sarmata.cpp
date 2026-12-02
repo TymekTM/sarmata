@@ -4,7 +4,9 @@
  * Wartości są dynamiczne (W), pamięci się nie zwalnia,
  * albowiem szlachta ziemi raz zdobytej nie oddaje.
  */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +14,6 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
-#include <setjmp.h>
 #include <errno.h>
 #include <limits.h>
 #include <dirent.h>
@@ -28,11 +29,13 @@ static int sw_ekran;
 #include <io.h>
 #include <fcntl.h>
 
+extern "C" {
 __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned int);
 __declspec(dllimport) int __stdcall SetConsoleCP(unsigned int);
 __declspec(dllimport) void *__stdcall GetStdHandle(unsigned long);
 __declspec(dllimport) int __stdcall GetConsoleMode(void *, unsigned long *);
 __declspec(dllimport) int __stdcall SetConsoleMode(void *, unsigned long);
+}
 /* Konsola po ludzku: UTF-8 á końce wierſzów po iednym «\n», iáko na Linuxie. */
 static void sw_konsola_utf8(void) {
     _setmode(_fileno(stdout), _O_BINARY);
@@ -110,16 +113,6 @@ static void sw_srandom(unsigned s) {
 }
 #define random sw_random
 #define srandom sw_srandom
-
-/* setjmp i longjmp: SEH-owe długie skoki (RtlUnwind) w krzyczą i zawalają program
- * przy -O2, więc na Windows używamy własnych, czysto rejestrowych, z wbudowanych gcc.
- * Klątwy zawsze lecą z wartością 1, iáko tego wbudowania żądáią. */
-typedef void *sw_jmp_buf[5];
-#define jmp_buf sw_jmp_buf
-#undef setjmp
-#define setjmp(env) __builtin_setjmp(env)
-#undef longjmp
-#define longjmp(env, val) ((void)(val), __builtin_longjmp(env, 1))
 #endif
 
 typedef enum { T_NIC = 0, T_LICZBA, T_ULAMEK, T_SAD, T_PISMO, T_REGESTR, T_ROD, T_SPIS } Typ;
@@ -137,16 +130,17 @@ struct Rod { int rod; W *pola; };
 /* Spis: klucze w porządku wkładania, obok tablica skrótów (numery kluczy, -1 = wolne miejsce). */
 struct Spis { size_t len, cap, nidx; W *klucze, *wart; long long *idx; };
 
-#define SW_NIC ((W){0})
+#define SW_NIC (W{})
 
 /*@@TABLICE@@*/
 
 /* ─────────── grzechy i próby ─────────── */
 
-/* Każde «Spróbuj» kładzie na stos miejsce powrotu. Grzech albo klątwa pod próbą
- * nie zabija programu, lecz wraca do najbliższej biady z obwieszczeniem w sw_bieda. */
-static jmp_buf *sw_proby;
-static int sw_proby_n, sw_proby_cap;
+/* Każde «Spróbuj» to blok try; sw_proby_n liczy, ile ich jest otwartych. Grzech albo
+ * klątwa pod próbą nie zabija programu, lecz rzuca SwKlatwa do najbliższej biady
+ * (catch), z obwieszczeniem w sw_bieda. Bez żadnej próby grzech kończy program. */
+struct SwKlatwa {};
+static int sw_proby_n;
 static W sw_bieda;
 
 static W sw_pismo_n(const char *s, size_t n);
@@ -160,7 +154,8 @@ static void sw_grzech(int wiersz, const char *fmt, ...) {
         va_end(ap);
         sw_bieda = n > 0 ? sw_pismo_n(t, (size_t)n) : sw_pismo_n("", 0);
         free(t);
-        longjmp(sw_proby[--sw_proby_n], 1);
+        sw_proby_n--;
+        throw SwKlatwa{};
     }
     fflush(stdout);
     int kolor = isatty(2);
@@ -197,13 +192,7 @@ static void *sw_realloc(void *p, size_t n) {
     return p;
 }
 
-static jmp_buf *sw_proba_wejdz(void) {
-    if (sw_proby_n == sw_proby_cap) {
-        sw_proby_cap = sw_proby_cap ? sw_proby_cap * 2 : 16;
-        sw_proby = sw_realloc(sw_proby, (size_t)sw_proby_cap * sizeof(jmp_buf));
-    }
-    return &sw_proby[sw_proby_n++];
-}
+static void sw_proba_wejdz(void) { sw_proby_n++; }
 
 static void sw_proba_wyjdz(void) { sw_proby_n--; }
 
@@ -223,7 +212,7 @@ static size_t sw_utf8_zn(const char *s, size_t n) {
 }
 
 static W sw_pismo_n(const char *s, size_t n) {
-    Pismo *p = sw_alloc(sizeof(Pismo) + n + 1);
+    Pismo *p = (Pismo *)sw_alloc(sizeof(Pismo) + n + 1);
     p->len = n;
     memcpy(p->d, s, n);
     p->d[n] = 0;
@@ -235,7 +224,7 @@ static W sw_pismo_n(const char *s, size_t n) {
 }
 
 static W sw_regestr_nowy(void) {
-    Regestr *r = sw_alloc(sizeof *r);
+    Regestr *r = (Regestr *)sw_alloc(sizeof *r);
     r->len = r->cap = 0;
     r->el = NULL;
     W w;
@@ -248,7 +237,7 @@ static void sw_wloz(W l, W v) {
     Regestr *r = l.u.r;
     if (r->len == r->cap) {
         r->cap = r->cap ? r->cap * 2 : 8;
-        r->el = sw_realloc(r->el, r->cap * sizeof(W));
+        r->el = (W *)sw_realloc(r->el, r->cap * sizeof(W));
     }
     r->el[r->len++] = v;
 }
@@ -284,7 +273,7 @@ static void buf_put(Buf *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) {
         size_t c = b->cap ? b->cap * 2 : 64;
         while (c < b->len + n + 1) c *= 2;
-        b->d = sw_realloc(b->d, c);
+        b->d = (char *)sw_realloc(b->d, c);
         b->cap = c;
     }
     memcpy(b->d + b->len, s, n);
@@ -440,7 +429,7 @@ static long long sw_calk(W a, int L) {
 /* ─────────── rachunki ─────────── */
 
 /* Liczba cała, co nie zmieści się w 64 bitach, przechodzi w ułamek (jak przy dzieleniu
- * LLONG_MIN przez -1), miast się przekręcić — w C takie przekręcenie to i tak rzecz niedozwolona. */
+ * LLONG_MIN przez -1), miast się przekręcić — w C++ takie przekręcenie to i tak rzecz niedozwolona. */
 static W sw_dodac(W a, W b, int L) {
     long long r;
     if (a.t == T_LICZBA && b.t == T_LICZBA && !__builtin_add_overflow(a.u.i, b.u.i, &r)) return sw_liczba(r);
@@ -489,7 +478,7 @@ static W sw_przez(W a, W b, int L) {
         sw_grzech(L, "Dźielić możná ieno liczby, á tu ſą: %s i %s.", sw_typ(a), sw_typ(b));
     if (sw_d(b) == 0) sw_grzech(L, "Dźielić przez zero ſię ważyſz? Rzecz bezbożna.");
     if (a.t == T_LICZBA && b.t == T_LICZBA) {
-        /* LLONG_MIN / -1 nie mieści się w liczbie (a w C pada od SIGFPE). */
+        /* LLONG_MIN / -1 nie mieści się w liczbie (a w C++ pada od SIGFPE). */
         if (b.u.i == -1) return a.u.i == LLONG_MIN ? sw_ulamek(-(double)a.u.i) : sw_liczba(-a.u.i);
         if (a.u.i % b.u.i == 0) return sw_liczba(a.u.i / b.u.i);
     }
@@ -499,7 +488,7 @@ static W sw_przez(W a, W b, int L) {
 static W sw_modulo(W a, W b, int L) {
     if (a.t == T_LICZBA && b.t == T_LICZBA) {
         if (b.u.i == 0) sw_grzech(L, "Reſzty z dźielenia przez zero nie dobędźieſz.");
-        if (b.u.i == -1) return sw_liczba(0); /* LLONG_MIN % -1 pada w C od SIGFPE */
+        if (b.u.i == -1) return sw_liczba(0); /* LLONG_MIN % -1 pada w C++ od SIGFPE */
         long long r = a.u.i % b.u.i;
         if (r != 0 && ((r < 0) != (b.u.i < 0))) r += b.u.i;
         return sw_liczba(r);
@@ -554,7 +543,7 @@ static int sw_rowne_w_toku(const void *x, const void *y) {
         if (sw_rowne_pary[i] == x && sw_rowne_pary[i + 1] == y) return 1;
     if (sw_rowne_n + 2 > sw_rowne_cap) {
         sw_rowne_cap = sw_rowne_cap ? sw_rowne_cap * 2 : 64;
-        sw_rowne_pary = realloc(sw_rowne_pary, sw_rowne_cap * sizeof *sw_rowne_pary);
+        sw_rowne_pary = (const void **)realloc(sw_rowne_pary, sw_rowne_cap * sizeof *sw_rowne_pary);
         if (!sw_rowne_pary) { fputs("Pámięći zábrákło.\n", stderr); exit(1); }
     }
     sw_rowne_pary[sw_rowne_n++] = x;
@@ -733,7 +722,7 @@ static W sw_klucz(W k, int L) {
 }
 
 static W sw_spis_nowy(void) {
-    Spis *s = sw_alloc(sizeof *s);
+    Spis *s = (Spis *)sw_alloc(sizeof *s);
     memset(s, 0, sizeof *s);
     W w;
     w.t = T_SPIS;
@@ -756,7 +745,7 @@ static long long sw_spis_szukaj(Spis *s, W k) {
 static void sw_spis_indeksuj(Spis *s) {
     size_t n = 16;
     while (n < s->len * 2 + 2) n *= 2;
-    s->idx = sw_realloc(s->idx, n * sizeof(long long));
+    s->idx = (long long *)sw_realloc(s->idx, n * sizeof(long long));
     s->nidx = n;
     for (size_t i = 0; i < n; i++) s->idx[i] = -1;
     for (size_t j = 0; j < s->len; j++) {
@@ -776,8 +765,8 @@ static void sw_spis_wloz(W sp, W k, W v, int L) {
     }
     if (s->len == s->cap) {
         s->cap = s->cap ? s->cap * 2 : 8;
-        s->klucze = sw_realloc(s->klucze, s->cap * sizeof(W));
-        s->wart = sw_realloc(s->wart, s->cap * sizeof(W));
+        s->klucze = (W *)sw_realloc(s->klucze, s->cap * sizeof(W));
+        s->wart = (W *)sw_realloc(s->wart, s->cap * sizeof(W));
     }
     s->klucze[s->len] = k;
     s->wart[s->len] = v;
@@ -906,7 +895,7 @@ static W sw_wspak(W a, int L) {
     }
     if (a.t == T_PISMO) {
         Pismo *p = a.u.s;
-        char *t = sw_alloc(p->len + 1);
+        char *t = (char *)sw_alloc(p->len + 1);
         size_t o = p->len, i = 0;
         while (i < p->len) {
             size_t j = i + 1;
@@ -986,10 +975,10 @@ static int sw_slot(int rod, int pole) {
 }
 
 static W sw_rod_nowy(int rod, int n, const int *pola, const W *wart, int L) {
-    Rod *o = sw_alloc(sizeof *o);
+    Rod *o = (Rod *)sw_alloc(sizeof *o);
     o->rod = rod;
     int np = sw_rod_npol[rod];
-    o->pola = sw_alloc((size_t)(np ? np : 1) * sizeof(W));
+    o->pola = (W *)sw_alloc((size_t)(np ? np : 1) * sizeof(W));
     for (int k = 0; k < np; k++) o->pola[k] = SW_NIC;
     for (int i = 0; i < n; i++) {
         int s = sw_slot(rod, pola[i]);
@@ -1010,7 +999,7 @@ static int sw_slot_w(W o, int pole, int L) {
     return s;
 }
 
-/* Miejsce pola liczymy osobno, nim sięgniemy po `o.u.o->pola`: w jednym wyrażeniu C wolno
+/* Miejsce pola liczymy osobno, nim sięgniemy po `o.u.o->pola`: w jednym wyrażeniu C++ wolno
  * najpierw odczytać `o.u.o` — a gdy `o` to nie ród, lecz liczba, pada SIGSEGV, nim
  * sw_slot_w zdąży zgłosić grzech, który próba mogłaby złapać. */
 static W sw_pole(W o, int pole, int L) {
@@ -1053,7 +1042,7 @@ static void sw_sortuj(W c, int pole, int malejaco, int L) {
     sw_sort_pole = pole;
     sw_sort_L = L;
     sw_sort_mal = malejaco;
-    W *tmp = sw_alloc(c.u.r->len * sizeof(W));
+    W *tmp = (W *)sw_alloc(c.u.r->len * sizeof(W));
     sw_scal(c.u.r->el, tmp, c.u.r->len);
     free(tmp);
 }
@@ -1403,9 +1392,9 @@ static W sw_b_kopia(W x, int L) {
     if (x.t == T_REGESTR) return sw_regestr_z((int)x.u.r->len, x.u.r->el);
     if (x.t == T_ROD) {
         int np = sw_rod_npol[x.u.o->rod];
-        Rod *o = sw_alloc(sizeof *o);
+        Rod *o = (Rod *)sw_alloc(sizeof *o);
         o->rod = x.u.o->rod;
-        o->pola = sw_alloc((size_t)(np ? np : 1) * sizeof(W));
+        o->pola = (W *)sw_alloc((size_t)(np ? np : 1) * sizeof(W));
         memcpy(o->pola, x.u.o->pola, (size_t)np * sizeof(W));
         W w;
         w.t = T_ROD;
@@ -1438,7 +1427,8 @@ static W sw_b_zlacz(W x, W sep, int L) {
 static void sw_rzuc(W v, int L) {
     if (sw_proby_n > 0) {
         sw_bieda = v;
-        longjmp(sw_proby[--sw_proby_n], 1);
+        sw_proby_n--;
+        throw SwKlatwa{};
     }
     sw_grzech(L, "Klątwá nie zdięta: %s", sw_napis(v).u.s->d);
 }
@@ -1600,12 +1590,12 @@ static W sw_b_zawartosc(W p, int L) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         if (n == cap) {
             cap = cap ? cap * 2 : 16;
-            miana = sw_realloc(miana, cap * sizeof(char *));
+            miana = (char **)sw_realloc(miana, cap * sizeof(char *));
         }
         miana[n++] = strdup(e->d_name);
     }
     closedir(dir);
-    if (n) qsort(miana, n, sizeof(char *), sw_por_miana); /* qsort(NULL, 0…) to w C rzecz niedozwolona */
+    if (n) qsort(miana, n, sizeof(char *), sw_por_miana); /* qsort(NULL, 0…) to w C++ rzecz niedozwolona */
     W w = sw_regestr_nowy();
     for (size_t i = 0; i < n; i++) {
         sw_wloz(w, sw_pismo_n(miana[i], strlen(miana[i])));

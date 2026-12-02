@@ -62,7 +62,7 @@ Odmiana też działa sama: `liczba`, `liczbę`, `liczby`, `liczbą` to jedna zmi
 | caught exception | **bieda** | |
 | try | **próba** | `Spróbuj:` |
 | compile error | **grzech** (śmiertelny) | |
-| runtime | **bieg** | `runtime/sarmata.c` |
+| runtime | **bieg** | `runtime/sarmata.cpp` |
 | print | **obwieścić** | `Obwieść …` |
 | end of program | **Amen.** | obowiązkowe na końcu |
 
