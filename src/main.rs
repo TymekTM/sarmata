@@ -24,6 +24,7 @@ Vżycie:
   sarmata c <piſmo.sar>                pokaż cáły C, z biegiem włącznie
   sarmata rozmowa                      rozmawiay ze ſkrybą wierſz po wierſzu
   sarmata gramatyka                    wypiſz gramátykę TextMate dla edytorów
+  sarmata gramatyka-vim                wypiſz ſkłádnię dla Vimá y Neovimá
   sarmata pomoc                        to obwieſzczenie
 
 Kompilátor C bierze ſię ze zmienney CC, á ieſli téy nié má — spośród «cc», «gcc», «clang».
@@ -68,6 +69,10 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
         Some("gramatyka" | "gramatyka-vscode") => {
             print!("{}", gramatyka::tm_language());
+            Ok(ExitCode::SUCCESS)
+        }
+        Some("gramatyka-vim") => {
+            print!("{}", gramatyka::vim_syntax());
             Ok(ExitCode::SUCCESS)
         }
         Some("rozmowa") => rozmowa(),

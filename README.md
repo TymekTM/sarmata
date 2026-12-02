@@ -35,6 +35,8 @@ cargo build --release
 
 Kolorowanie składni dla VS Code leży w `edytory/vscode/` (skopiuj katalog do
 `~/.vscode/extensions/sarmata`). Gramatykę wypisuje `sarmata gramatyka`.
+Dla Vima y Neovima jest `edytory/vim/`: dodaj katalog do `runtimepath`
+(w lazy.nvim: `{ dir = "~/sarmata/edytory/vim" }`). Składnię wypisuje `sarmata gramatyka-vim`.
 
 Inny kompilator C wskazuje się zmienną `CC`. Testy: `cargo test` (przepuszcza każdy przykład
 z `przyklady/` i porównuje wynik z plikiem `.oczekiwane`).
