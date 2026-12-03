@@ -1,18 +1,18 @@
-//! Przekład drzewa na język C. Bieg (runtime) dokleja się na początku.
+//! Przekład drzewa na język C++. Bieg (runtime) dokleja się na początku.
 
 use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::ast::*;
 
-const RUNTIME: &str = include_str!("../runtime/sarmata.c");
+const RUNTIME: &str = include_str!("../runtime/sarmata.cpp");
 const TABLES_MARK: &str = "/*@@TABLICE@@*/";
 
-/// Początek pisma Waszmości w wydanym C — po nim nie ma już biegu.
+/// Początek pisma Waszmości w wydanym C++ — po nim nie ma już biegu.
 pub const PROGRAM_MARK: &str = "\n/* ─────────── pismo Waszmości ─────────── */\n";
 
 /// `pisma` to miana pism (główne i powołane księgi) do obwieszczeń grzechów biegu.
-/// `zrodla`, jeśli podane, to treści tych pism: wtedy nad każdym zdaniem w C staje
+/// `zrodla`, jeśli podane, to treści tych pism: wtedy nad każdym zdaniem w C++ staje
 /// w komentarzu zdanie z pisma (przekład).
 pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> String {
     let mut g = Gen {
@@ -75,7 +75,7 @@ pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> 
     out
 }
 
-/// Nagłówek C pętli `od a do b co st` (bez klamry). Krok czyni się tylko, gdy zostało doń
+/// Nagłówek C++ pętli `od a do b co st` (bez klamry). Krok czyni się tylko, gdy zostało doń
 /// miejsca, by u granicy liczby („do 9223372036854775807”) licznik nie przewinął się na
 /// ujemne i pętla nie kręciła się bez końca.
 fn range_for(k: &str, ok: &str, a: &str, b: &str, st: &str) -> String {
@@ -138,18 +138,6 @@ struct PlaceCode {
     prelude: Vec<String>,
     get: String,
     set: String,
-}
-
-fn has_try(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|s| match s {
-        Stmt::Try { .. } => true,
-        Stmt::If(arms, els, _) => {
-            arms.iter().any(|(_, b)| has_try(b)) || els.as_deref().is_some_and(has_try)
-        }
-        Stmt::While(_, b, _) | Stmt::Forever(b) | Stmt::Repeat(_, b, _) => has_try(b),
-        Stmt::ForRange { body, .. } | Stmt::ForEach { body, .. } => has_try(body),
-        _ => false,
-    })
 }
 
 impl Gen<'_> {
@@ -219,9 +207,7 @@ impl Gen<'_> {
     fn function(&mut self, out: &mut String, f: &FuncDef) {
         let sig = &self.prog.sigs[f.index];
         let _ = writeln!(out, "/* uczynek „{}” */", comment(&sig.display));
-        // Po longjmp zmienne nie-volatile mogą mieć wartości z sufitu.
-        let vol = if has_try(&f.body) { "volatile " } else { "" };
-        let params: Vec<String> = f.params.iter().map(|p| format!("{vol}W {p}")).collect();
+        let params: Vec<String> = f.params.iter().map(|p| format!("W {p}")).collect();
         let _ = writeln!(
             out,
             "static W {}({}) {{",
@@ -233,7 +219,7 @@ impl Gen<'_> {
             }
         );
         for (c, display) in &f.locals {
-            let _ = writeln!(out, "    {vol}W {c} = SW_NIC; /* {} */", comment(display));
+            let _ = writeln!(out, "    W {c} = SW_NIC; /* {} */", comment(display));
         }
         self.proby = 0;
         self.block(out, &f.body, 1);
@@ -695,12 +681,13 @@ impl Gen<'_> {
                 handler,
                 ..
             } => {
-                line(out, "if (setjmp(*sw_proba_wejdz()) == 0) {");
+                line(out, "sw_proba_wejdz();");
+                line(out, "try {");
                 self.proby += 1;
                 self.block(out, body, d + 1);
                 self.proby -= 1;
                 line(out, "    sw_proba_wyjdz();");
-                line(out, "} else {");
+                line(out, "} catch (const SwKlatwa &) {");
                 if let Some(v) = catch_var {
                     line(out, &format!("    {v} = sw_bieda;"));
                 }

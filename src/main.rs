@@ -20,14 +20,14 @@ Sarmata — ięzyk progrämowániá ſtárą polſzczyzną piſány.
 Vżycie:
   sarmata <piſmo.sar> [-o <wyiśćie>]   ſkompiluy do pliku wykonywálnego
   sarmata uruchom <piſmo.sar> [ſłowá]  ſkompiluy i od rázu vruchom
-  sarmata przekład <piſmo.sar>         pokaż przekład ná C, zdánie po zdániu
-  sarmata c <piſmo.sar>                pokaż cáły C, z biegiem włącznie
+  sarmata przekład <piſmo.sar>         pokaż przekład ná C++, zdánie po zdániu
+  sarmata cpp <piſmo.sar>              pokaż cáły C++, z biegiem włącznie
   sarmata rozmowa                      rozmawiay ze ſkrybą wierſz po wierſzu
   sarmata gramatyka                    wypiſz gramátykę TextMate dla edytorów
   sarmata gramatyka-vim                wypiſz ſkłádnię dla Vimá y Neovimá
   sarmata pomoc                        to obwieſzczenie
 
-Kompilátor C bierze ſię ze zmienney CC, á ieſli téy nié má — spośród «cc», «gcc», «clang».
+Kompilátor C++ bierze ſię ze zmienney CXX, á ieſli téy nié má — spośród «c++», «g++», «clang++».
 ";
 
 fn main() -> ExitCode {
@@ -55,7 +55,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             print!("{POMOC}");
             Ok(ExitCode::SUCCESS)
         }
-        Some("c") => {
+        Some("cpp" | "c++" | "c") => {
             print!("{}", translate_file(src_arg()?, false)?);
             Ok(ExitCode::SUCCESS)
         }
@@ -180,7 +180,7 @@ fn translate_file(path: &Path, przeklad: bool) -> Result<String, String> {
     translate(path, path.display().to_string(), src, przeklad)
 }
 
-/// `przeklad` dokłada nad każdym zdaniem w C to zdanie z pisma.
+/// `przeklad` dokłada nad każdym zdaniem w C++ to zdanie z pisma.
 fn translate(path: &Path, shown: String, src: String, przeklad: bool) -> Result<String, String> {
     let (toks, pisma) = powolania::zbierz(path, shown, src)?;
     let prog = parser::Parser::new(toks)
@@ -202,24 +202,24 @@ fn temp_path(ext: &str) -> PathBuf {
     std::env::temp_dir().join(format!("sarmata_{}_{n}{ext}", std::process::id()))
 }
 
-/// Oddaje C kowalowi (kompilatorowi C) i każe wykuć program `out`.
+/// Oddaje C++ kowalowi (kompilatorowi C++) i każe wykuć program `out`.
 fn cc(c: &str, out: &Path, opt: &str) -> Result<(), String> {
-    let cfile = temp_path(".c");
+    let cfile = temp_path(".cpp");
     std::fs::write(&cfile, c).map_err(|e| format!("Nie vdáło ſię zápiſáć brudnopiſu: {e}"))?;
     let cc = znajdz_kowala();
     let result = Command::new(&cc)
-        .args(["-std=gnu11", opt, "-w", "-o"])
+        .args(["-std=gnu++17", opt, "-w", "-o"])
         .arg(out)
         .arg(&cfile)
         .arg("-lm")
         .output();
     let _ = std::fs::remove_file(&cfile);
     let output = result.map_err(|e| {
-        format!("Kowálá (kompilátorá C, «{cc}») nie názleźiono: {e}\nZáinſtáluy gcc álbo clang.")
+        format!("Kowálá (kompilátorá C++, «{cc}») nie názleźiono: {e}\nZáinſtáluy g++ álbo clang++.")
     })?;
     if !output.status.success() {
         return Err(format!(
-            "Kowál (kompilátor C) odmówił roboty. To grzech ſkryby, nie Wáſzmośći — zgłoś go, proſzę.\n{}",
+            "Kowál (kompilátor C++) odmówił roboty. To grzech ſkryby, nie Wáſzmośći — zgłoś go, proſzę.\n{}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
@@ -231,15 +231,15 @@ fn cc(c: &str, out: &Path, opt: &str) -> Result<(), String> {
 /// przepadło: pismo od nowa puszczane stawałoby zawsze na tym samym «Zakończ.».
 const KONIEC_ROZMOWY: &str = "✠ koniec piſmá w rozmowie ✠\n";
 
-/// Który kowál: ze zmienney CC, á jąli nié — pierwszy z żywych («cc», «gcc», «clang»),
+/// Który kowál: ze zmienney CXX, á jąli nié — pierwszy z żywych («c++», «g++», «clang++»),
 /// á ná koniec z znanych kowalń, gdzie MinGW á Clang na Windows míeſkaią.
 fn znajdz_kowala() -> String {
-    if let Ok(cc) = std::env::var("CC") {
+    if let Ok(cc) = std::env::var("CXX") {
         if !cc.trim().is_empty() {
             return cc;
         }
     }
-    for imie in ["cc", "gcc", "clang"] {
+    for imie in ["c++", "g++", "clang++"] {
         if Command::new(imie).arg("--version").output().is_ok() {
             return imie.to_string();
         }
@@ -249,7 +249,7 @@ fn znajdz_kowala() -> String {
             return kowal;
         }
     }
-    "cc".to_string()
+    "c++".to_string()
 }
 
 /// Znane kowalnie (Windows): instalacya wingeta (WinLibs), MinGW á LLVM — po ścieżce,
@@ -270,14 +270,14 @@ fn znane_kowalnie() -> Vec<String> {
             .collect();
         znalezieni.sort();
         for pakiet in znalezieni {
-            kowalnie.push(pakiet.join("mingw64/bin/gcc.exe").to_string_lossy().into_owned());
+            kowalnie.push(pakiet.join("mingw64/bin/g++.exe").to_string_lossy().into_owned());
         }
     }
     for sciezka in [
-        r"C:\mingw64\bin\gcc.exe",
-        r"C:\msys64\ucrt64\bin\gcc.exe",
-        r"C:\msys64\mingw64\bin\gcc.exe",
-        r"C:\Program Files\LLVM\bin\clang.exe",
+        r"C:\mingw64\bin\g++.exe",
+        r"C:\msys64\ucrt64\bin\g++.exe",
+        r"C:\msys64\mingw64\bin\g++.exe",
+        r"C:\Program Files\LLVM\bin\clang++.exe",
     ] {
         kowalnie.push(sciezka.to_string());
     }

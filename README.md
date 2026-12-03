@@ -5,7 +5,7 @@
 # Sarmata
 
 Język programowania pisany staropolszczyzną XVI wieku. Program czyta się jak kronikę,
-a skryba (kompilator) przepisuje go na C i wykuwa z niego natywną binarkę.
+a skryba (kompilator) przepisuje go na C++ i wykuwa z niego natywną binarkę.
 
 ```
 Rozdział pierwszy, w którym liczymy do stu á wołamy, gdy przyſtoi.
@@ -21,15 +21,15 @@ Amen.
 
 ## Jak tego używać
 
-Potrzebny jest Rust (do zbudowania skryby) i kompilator C (`cc`, gcc albo clang).
+Potrzebny jest Rust (do zbudowania skryby) i kompilator C++ (`c++`, g++ albo clang++).
 
 ```sh
 cargo build --release
 ./target/release/sarmata przyklady/silnia.sar          # tworzy plik wykonywalny ./silnia
 ./target/release/sarmata przyklady/silnia.sar -o silnia
 ./target/release/sarmata uruchom przyklady/silnia.sar  # kompiluje i od razu uruchamia
-./target/release/sarmata przekład przyklady/silnia.sar # C zdanie po zdaniu, z pismem w komentarzach
-./target/release/sarmata c przyklady/silnia.sar        # cały wygenerowany kod C, z biegiem
+./target/release/sarmata przekład przyklady/silnia.sar # C++ zdanie po zdaniu, z pismem w komentarzach
+./target/release/sarmata cpp przyklady/silnia.sar      # cały wygenerowany kod C++, z biegiem
 ./target/release/sarmata rozmowa                       # REPL: pisz zdania, skryba odpowiada
 ```
 
@@ -38,7 +38,7 @@ Kolorowanie składni dla VS Code leży w `edytory/vscode/` (skopiuj katalog do
 Dla Vima y Neovima jest `edytory/vim/`: dodaj katalog do `runtimepath`
 (w lazy.nvim: `{ dir = "~/sarmata/edytory/vim" }`). Składnię wypisuje `sarmata gramatyka-vim`.
 
-Inny kompilator C wskazuje się zmienną `CC`. Testy: `cargo test` (przepuszcza każdy przykład
+Inny kompilator C++ wskazuje się zmienną `CXX`. Testy: `cargo test` (przepuszcza każdy przykład
 z `przyklady/` i porównuje wynik z plikiem `.oczekiwane`).
 
 ## Statut, czyli gramatyka
@@ -316,6 +316,6 @@ Błędy w trakcie działania też mają swoje kazania:
 ## Budowa skryby
 
 `src/lexer.rs` (słowa i wcięcia) → `src/powolania.rs` (wplata powołane księgi) → `src/parser.rs` (zdania, miana po rdzeniach) →
-`src/codegen.rs` (C) + `runtime/sarmata.c` (bieg: wartości dynamiczne, regestry, spisy, rody,
-próby na `setjmp`/`longjmp`) → `cc`. `src/gramatyka.rs` wywodzi ze słownika gramatykę dla edytorów.
+`src/codegen.rs` (C++) + `runtime/sarmata.cpp` (bieg: wartości dynamiczne, regestry, spisy, rody,
+próby na wyjątkach C++) → `c++`. `src/gramatyka.rs` wywodzi ze słownika gramatykę dla edytorów.
 Pamięci się nie zwalnia, albowiem szlachta ziemi raz zdobytej nie oddaje.

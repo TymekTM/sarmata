@@ -58,7 +58,7 @@ pub fn stem(norm: &str) -> String {
     norm.to_string()
 }
 
-/// Miano zdatne na identyfikator w C (same litery łacińskie, cyfry i podkreślniki).
+/// Miano zdatne na identyfikator w C++ (same litery łacińskie, cyfry i podkreślniki).
 pub fn ascii_ident(s: &str) -> String {
     let n = normalize(s);
     let mut out = String::new();

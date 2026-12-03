@@ -36,7 +36,7 @@ Zapisz to jako `witay.sar` i uruchom:
 ```sh
 sarmata uruchom witay.sar      # skompiluj i uruchom
 sarmata witay.sar              # tylko skompiluj do pliku ./witay
-sarmata c witay.sar            # pokaż wygenerowany kod C
+sarmata cpp witay.sar          # pokaż wygenerowany kod C++
 ```
 
 Pierwszy wiersz to przypis (komentarz), bo zaczyna się od słowa *Anno*. Drugi to rozkaz
@@ -709,7 +709,7 @@ Przykład: `przyklady/dziennik/dziennik.sar` powołuje `przyklady/dziennik/żacy
 ## 7. Narzędzia skryby
 
 ```sh
-sarmata przekład pismo.sar      # C zdanie po zdaniu: nad każdym przekładem stoi zdanie z pisma
+sarmata przekład pismo.sar      # C++ zdanie po zdaniu: nad każdym przekładem stoi zdanie z pisma
 sarmata rozmowa                 # REPL: pisz zdania, skryba odpowiada
 sarmata gramatyka               # gramatyka TextMate (kolorowanie składni)
 ```

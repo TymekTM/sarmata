@@ -58,7 +58,7 @@ pub enum Expr {
     Or(Box<Expr>, Box<Expr>, usize),
     /// Uczynek Waszmości: indeks w `Program::funcs`.
     Call(usize, Vec<Expr>),
-    /// Uczynek wbudowany: nazwa funkcji w biegu (runtime) C.
+    /// Uczynek wbudowany: nazwa funkcji w biegu (runtime) C++.
     Builtin(&'static str, Vec<Expr>, usize),
     Index(Box<Expr>, Box<Expr>, usize),
     Last(Box<Expr>, usize),
@@ -154,7 +154,7 @@ pub enum Stmt {
     },
     Throw(Expr, usize),
     Exit(Expr, usize),
-    /// Znacznik zdania z pisma (wiersz pierwszy i ostatni) — dla przekładu, w C pusty.
+    /// Znacznik zdania z pisma (wiersz pierwszy i ostatni) — dla przekładu, w C++ pusty.
     Mark(usize, usize),
 }
 
@@ -162,7 +162,7 @@ pub enum Stmt {
 pub struct FuncDef {
     pub index: usize,
     pub params: Vec<String>,
-    /// (miano w C, miano z pisma)
+    /// (miano w C++, miano z pisma)
     pub locals: Vec<(String, String)>,
     pub body: Vec<Stmt>,
 }
