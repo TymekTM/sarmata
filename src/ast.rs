@@ -53,8 +53,14 @@ pub enum Expr {
     Var(String),
     Bin(BinOp, Box<Expr>, Box<Expr>, usize),
     Un(UnOp, Box<Expr>, usize),
+    // Wiersz pisma: prawdziwość nie grzeszy, więc bieg go nie potrzebuje, ale drzewo go zna.
+    #[allow(dead_code)]
     Not(Box<Expr>, usize),
+    // Wiersz pisma: prawdziwość nie grzeszy, więc bieg go nie potrzebuje, ale drzewo go zna.
+    #[allow(dead_code)]
     And(Box<Expr>, Box<Expr>, usize),
+    // Wiersz pisma: prawdziwość nie grzeszy, więc bieg go nie potrzebuje, ale drzewo go zna.
+    #[allow(dead_code)]
     Or(Box<Expr>, Box<Expr>, usize),
     /// Uczynek Waszmości: indeks w `Program::funcs`.
     Call(usize, Vec<Expr>),
@@ -78,7 +84,8 @@ pub enum Expr {
         filter: Option<Box<Expr>>,
         line: usize,
     },
-    /// Czy rzecz jest danego rodzaju (zob. `sw_jest_typu` w biegu).
+    /// Czy rzecz jest danego rodzaju (zob. `sw_jest_typu` i `sw_jest_rodu` w biegu).
+    #[allow(dead_code)]
     IsType(Box<Expr>, i32, usize),
 }
 
@@ -107,7 +114,11 @@ pub enum Stmt {
     Print(Vec<Expr>, bool),
     ReadLine(Place, Option<Expr>),
     ReadToken(Place),
+    // Wiersz pisma: prawdziwość nie grzeszy, więc bieg go nie potrzebuje, ale drzewo go zna.
+    #[allow(dead_code)]
     If(Vec<(Expr, Vec<Stmt>)>, Option<Vec<Stmt>>, usize),
+    // Wiersz pisma: prawdziwość nie grzeszy, więc bieg go nie potrzebuje, ale drzewo go zna.
+    #[allow(dead_code)]
     While(Expr, Vec<Stmt>, usize),
     Forever(Vec<Stmt>),
     ForRange {

@@ -13,21 +13,28 @@ pub fn normalize(word: &str) -> String {
         .filter(|&c| !is_mark(c))
         .flat_map(|c| c.to_lowercase())
     {
-        out.push(match ch {
-            'ſ' | 'ś' => 's',
-            'á' | 'ą' | 'à' => 'a',
-            'é' | 'ę' | 'è' => 'e',
-            'ó' | 'ò' => 'o',
-            'ć' => 'c',
-            'ź' | 'ż' => 'z',
-            'ł' => 'l',
-            'ń' => 'n',
+        out.push(match bez_ogonkow(ch) {
             'v' => 'u',
             'j' | 'y' => 'i',
             c => c,
         });
     }
     out
+}
+
+/// Litera bez kreski i ogonka (z małych liter polskich i staropolskich): „ś” → „s”, „ſ” → „s”.
+fn bez_ogonkow(c: char) -> char {
+    match c {
+        'ſ' | 'ś' => 's',
+        'á' | 'ą' | 'à' => 'a',
+        'é' | 'ę' | 'è' => 'e',
+        'ó' | 'ò' => 'o',
+        'ć' => 'c',
+        'ź' | 'ż' => 'z',
+        'ł' => 'l',
+        'ń' => 'n',
+        c => c,
+    }
 }
 
 /// Znak łączący (kreska, ogonek, kropka) z zapisu rozłożonego NFD, w jakim niektóre edytory
@@ -59,10 +66,15 @@ pub fn stem(norm: &str) -> String {
 }
 
 /// Miano zdatne na identyfikator w C++ (same litery łacińskie, cyfry i podkreślniki).
+/// Pisownia zostaje, jak ją Waszmość dał (bez ogonków): „Dykcjonarz” → `dykcjonarz`, nie `dikcionarz`.
 pub fn ascii_ident(s: &str) -> String {
-    let n = normalize(s);
     let mut out = String::new();
-    for c in n.chars() {
+    for c in s
+        .chars()
+        .filter(|&c| !is_mark(c))
+        .flat_map(|c| c.to_lowercase())
+        .map(bez_ogonkow)
+    {
         if c.is_ascii_alphanumeric() {
             out.push(c);
         } else if !out.ends_with('_') {
@@ -75,6 +87,13 @@ pub fn ascii_ident(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_ident_keeps_spelling() {
+        assert_eq!(ascii_ident("Dykcjonarz"), "dykcjonarz");
+        assert_eq!(ascii_ident("wejście źródła"), "wejscie_zrodla");
+        assert_eq!(ascii_ident("ſłowo"), "slowo");
+    }
 
     #[test]
     fn old_and_new_spelling_meet() {
