@@ -35,6 +35,9 @@ pub const BUILTINS: &[(&str, usize, &str, &[Kw])] = &[
     ("rodzaj", 1, "sw_b_rodzaj", &[]),
     ("słowa wywołania", 0, "sw_b_slowa_wywolania", &[]),
     ("zawartość katalogu", 1, "sw_b_zawartosc", &[]),
+    ("bajty pliku", 1, "sw_b_bajty_pliku", &[]),
+    ("bajty pisma", 1, "sw_b_bajty_pisma", &[]),
+    ("pismo z bajtów", 1, "sw_b_pismo_z_bajtow", &[]),
 ];
 
 const SIMPLE_VERBS: &[Kw] = &[
@@ -78,7 +81,30 @@ struct FuncInfo {
     cname: String,
     builtin: bool,
     seps: Vec<Kw>,
+    /// Uczynek rodu: najstarszy ród, który go spisał.
+    method: Option<usize>,
 }
+
+/// Jedno spisanie uczynku rodu: który uczynek, w którym rodzie, czy bez ciała.
+struct MethodInfo {
+    func: usize,
+    owner: usize,
+    abstract_: bool,
+}
+
+/// Nagłówek uczynku rozebrany na części.
+struct Header {
+    name: Vec<Token>,
+    params: Vec<Vec<Token>>,
+    /// „z rodu Kodownika”: gdzie stoi miano rodu i ile ma słów.
+    owner: Option<(usize, usize)>,
+    /// Pozycja dwukropka (albo kropki, gdy uczynek rodu nie ma ciała).
+    end: usize,
+    abstract_: bool,
+}
+
+/// Miano C++ rzeczy, którą uczynek rodu dostaje jako sam ród (jak `this`).
+pub const SELF_CNAME: &str = "ten";
 
 struct NamedInfo {
     words: Vec<String>,
@@ -113,6 +139,15 @@ pub struct Parser {
     func_at: HashMap<usize, usize>,
     rods: Vec<NamedInfo>,
     rod_fields: Vec<Vec<usize>>,
+    /// Przodek rodu; przed rozstrzygnięciem: gdzie stoi jego miano (pozycja, ile słów).
+    rod_parent: Vec<Option<usize>>,
+    rod_parent_at: Vec<Option<(usize, usize)>>,
+    /// Własne pola rodu (bez odziedziczonych), z pozycją słowa dla kazań.
+    rod_own_fields: Vec<Vec<(usize, usize)>>,
+    /// Ród niedokończony: uczynek, którego nikt w linii nie spełnił.
+    rod_abstract: Vec<Option<usize>>,
+    methods: Vec<MethodInfo>,
+
     fields: Vec<NamedInfo>,
     globals: Vec<(String, String)>,
     counter: usize,
@@ -182,8 +217,8 @@ fn locative_of(form: &str, base: &str) -> bool {
         })
 }
 
-/// Nagłówek uczynku: miano, rzeczy (parametry) i pozycja dwukropka.
-fn parse_header(toks: &[Token], start: usize) -> R<(Vec<Token>, Vec<Vec<Token>>, usize)> {
+/// Nagłówek uczynku: miano, ród (jeśli to uczynek rodu), rzeczy (parametry) i koniec nagłówka.
+fn parse_header(toks: &[Token], start: usize) -> R<Header> {
     let tok = |i: usize| &toks[i.min(toks.len() - 1)];
     let mut i = start + 1;
     let mut name = Vec::new();
@@ -199,6 +234,22 @@ fn parse_header(toks: &[Token], start: usize) -> R<(Vec<Token>, Vec<Vec<Token>>,
     }
     if tok(i).k == K::P(",") {
         i += 1;
+    }
+    // „Uczynek kodowanie z rodu Kodownika, przyjmujący tekst:”
+    let mut owner = None;
+    if tok(i).kw == Some(Kw::Z) && tok(i + 1).k == K::Word && tok(i + 1).norm == "rodu" {
+        let s = i + 2;
+        let mut j = s;
+        while is_name_word(tok(j)) {
+            j += 1;
+        }
+        if j > s {
+            owner = Some((s, j - s));
+            i = j;
+            if tok(i).k == K::P(",") {
+                i += 1;
+            }
+        }
     }
     let mut params = Vec::new();
     if matches!(
@@ -243,7 +294,8 @@ fn parse_header(toks: &[Token], start: usize) -> R<(Vec<Token>, Vec<Vec<Token>>,
             break;
         }
     }
-    if tok(i).k != K::P(":") {
+    let abstract_ = owner.is_some() && tok(i).k == K::P(".");
+    if tok(i).k != K::P(":") && !abstract_ {
         return Err(err_at(
             tok(i),
             format!(
@@ -252,7 +304,13 @@ fn parse_header(toks: &[Token], start: usize) -> R<(Vec<Token>, Vec<Vec<Token>>,
             ),
         ));
     }
-    Ok((name, params, i))
+    Ok(Header {
+        name,
+        params,
+        owner,
+        end: i,
+        abstract_,
+    })
 }
 
 impl Parser {
@@ -268,6 +326,11 @@ impl Parser {
             func_at: HashMap::new(),
             rods: Vec::new(),
             rod_fields: Vec::new(),
+            rod_parent: Vec::new(),
+            rod_parent_at: Vec::new(),
+            rod_own_fields: Vec::new(),
+            rod_abstract: Vec::new(),
+            methods: Vec::new(),
             fields: Vec::new(),
             globals: Vec::new(),
             counter: 0,
@@ -284,6 +347,7 @@ impl Parser {
                 cname: cfn.to_string(),
                 builtin: true,
                 seps: seps.to_vec(),
+                method: None,
             });
         }
         p
@@ -651,42 +715,227 @@ impl Parser {
     // ───────────────────────── przedbieg ─────────────────────────
 
     /// Zbiera nagłówki uczynków i rody, by można ich używać przed miejscem, gdzie spisane.
+    /// Najpierw rody (uczynek rodu musi znać swój ród), potem uczynki.
     fn prepass(&mut self) -> R<()> {
-        let mut i = 0;
-        while i < self.toks.len() {
-            let at_start = i == 0
-                || matches!(&self.toks[i - 1].k, K::P(p) if [".", "!", "?", ";", ":"].contains(p))
-                || matches!(self.toks[i - 1].k, K::Indent | K::Dedent);
-            if at_start && self.toks[i].kw == Some(Kw::Uczynek) {
-                let (name, params, _) = parse_header(&self.toks, i)?;
-                let (words, stems, display) = words_of(&name);
-                if let Some(f) = self.funcs.iter().find(|f| !f.builtin && f.stems == stems) {
+        let starts: Vec<usize> = (0..self.toks.len())
+            .filter(|&i| {
+                i == 0
+                    || matches!(&self.toks[i - 1].k, K::P(p) if [".", "!", "?", ";", ":"].contains(p))
+                    || matches!(self.toks[i - 1].k, K::Indent | K::Dedent)
+            })
+            .collect();
+        for &i in &starts {
+            if self.toks[i].kw == Some(Kw::Rod) {
+                self.prepass_rod(i)?;
+            }
+        }
+        self.resolve_lineage()?;
+        for &i in &starts {
+            if self.toks[i].kw == Some(Kw::Uczynek) {
+                self.prepass_function(i)?;
+            }
+        }
+        self.find_abstract();
+        Ok(())
+    }
+
+    /// Ród o mianie stojącym na `at` (dokładnie `len` słów).
+    fn rod_named(&self, at: usize, len: usize) -> R<usize> {
+        self.rods
+            .iter()
+            .position(|r| r.words.len() == len && self.match_at(at, &r.words, &r.stems, false).is_some())
+            .ok_or_else(|| {
+                let miano: Vec<&str> = (at..at + len).map(|k| self.tok(k).raw.as_str()).collect();
+                err_at(
+                    self.tok(at),
+                    format!("Rodu „{}” nie znam. Spiſz go: «Ród {} ma …».", miano.join(" "), miano.join(" ")),
+                )
+            })
+    }
+
+    /// Czy `r` to `anc` albo jego potomek.
+    fn descends(&self, mut r: usize, anc: usize) -> bool {
+        loop {
+            if r == anc {
+                return true;
+            }
+            match self.rod_parent[r] {
+                Some(p) => r = p,
+                None => return false,
+            }
+        }
+    }
+
+    /// Przodkowie rodów i pola odziedziczone po nich (najpierw przodka, potem własne).
+    fn resolve_lineage(&mut self) -> R<()> {
+        let n = self.rods.len();
+        for r in 0..n {
+            if let Some((at, len)) = self.rod_parent_at[r] {
+                self.rod_parent[r] = Some(self.rod_named(at, len)?);
+            }
+        }
+        for r in 0..n {
+            let mut seen = vec![r];
+            let mut k = r;
+            while let Some(p) = self.rod_parent[k] {
+                if seen.contains(&p) {
+                    let (at, _) = self.rod_parent_at[r].unwrap();
                     return Err(err_at(
-                        &name[0],
+                        self.tok(at),
                         format!(
-                            "Dwa vczynki o iednym miániu „{}” — ſkrybá nie wie, który ieſt który.",
-                            f.display
+                            "Ród „{}” byłby ſwoim właſnym przodkiem — błędne koło rodowodu.",
+                            self.rods[r].display
                         ),
                     ));
                 }
+                seen.push(p);
+                k = p;
+            }
+        }
+        let mut done = vec![false; n];
+        for r in 0..n {
+            self.inherit_fields(r, &mut done)?;
+        }
+        Ok(())
+    }
+
+    fn inherit_fields(&mut self, r: usize, done: &mut [bool]) -> R<()> {
+        if done[r] {
+            return Ok(());
+        }
+        let mut all = Vec::new();
+        if let Some(p) = self.rod_parent[r] {
+            self.inherit_fields(p, done)?;
+            all = self.rod_fields[p].clone();
+        }
+        let inherited = all.len();
+        for &(f, at) in &self.rod_own_fields[r] {
+            if all[..inherited].contains(&f) {
+                return Err(err_at(
+                    self.tok(at),
+                    format!(
+                        "Pole „{}” ród „{}” iuż dziedziczy po przodku — drugi raz go nie ſpiſuy.",
+                        self.fields[f].display, self.rods[r].display
+                    ),
+                ));
+            }
+            all.push(f);
+        }
+        self.rod_fields[r] = all;
+        done[r] = true;
+        Ok(())
+    }
+
+    fn prepass_function(&mut self, i: usize) -> R<()> {
+        let h = parse_header(&self.toks, i)?;
+        let (words, stems, display) = words_of(&h.name);
+        let owner = match h.owner {
+            Some((at, len)) => Some(self.rod_named(at, len)?),
+            None => None,
+        };
+        let arity = h.params.len() + usize::from(owner.is_some());
+        let existing = self.funcs.iter().position(|f| !f.builtin && f.stems == stems);
+        let idx = match (existing, owner) {
+            (None, _) => {
                 let idx = self.funcs.len();
                 self.funcs.push(FuncInfo {
                     words,
                     stems,
                     cname: format!("u{}_{}", idx, ascii_ident(&display)),
                     display,
-                    arity: params.len(),
+                    arity,
                     builtin: false,
                     seps: Vec::new(),
+                    method: owner,
                 });
-                self.func_at.insert(i, idx);
+                idx
             }
-            if at_start && self.toks[i].kw == Some(Kw::Rod) {
-                self.prepass_rod(i)?;
+            // Ten sam uczynek w innym rodzie tej samey linii: potomek go nadpisuje.
+            (Some(e), Some(o)) if self.funcs[e].method.is_some() => {
+                let root = self.funcs[e].method.unwrap();
+                if let Some(m) = self.methods.iter().find(|m| m.func == e && m.owner == o) {
+                    let _ = m;
+                    return Err(err_at(
+                        &h.name[0],
+                        format!(
+                            "Ród „{}” ma iuż vczynek „{}” — drugi raz go nie ſpiſuy.",
+                            self.rods[o].display, self.funcs[e].display
+                        ),
+                    ));
+                }
+                let new_root = if self.descends(o, root) {
+                    root
+                } else if self.descends(root, o) {
+                    o
+                } else {
+                    return Err(err_at(
+                        &h.name[0],
+                        format!(
+                            "Vczynek „{}” ma iuż ród „{}”, á ród „{}” nie ieſt mu krewnym. \
+                             Ten ſam vczynek może nadpiſáć ieno potomek.",
+                            self.funcs[e].display, self.rods[root].display, self.rods[o].display
+                        ),
+                    ));
+                };
+                if self.funcs[e].arity != arity {
+                    return Err(err_at(
+                        &h.name[0],
+                        format!(
+                            "Vczynek „{}” przyimuie gdźie indźiey {} rzeczy, á tu {} — nadpiſány muſi brać tyle ſámo.",
+                            self.funcs[e].display,
+                            self.funcs[e].arity - 1,
+                            arity - 1
+                        ),
+                    ));
+                }
+                self.funcs[e].method = Some(new_root);
+                e
             }
-            i += 1;
+            (Some(e), _) => {
+                return Err(err_at(
+                    &h.name[0],
+                    format!(
+                        "Dwa vczynki o iednym miániu „{}” — ſkrybá nie wie, który ieſt który.",
+                        self.funcs[e].display
+                    ),
+                ));
+            }
+        };
+        if let Some(o) = owner {
+            self.methods.push(MethodInfo {
+                func: idx,
+                owner: o,
+                abstract_: h.abstract_,
+            });
         }
+        self.func_at.insert(i, idx);
         Ok(())
+    }
+
+    /// Spełnienie uczynku `f` dla rodu `r`: najbliższe spisanie, idąc od rodu ku przodkom.
+    fn nearest_method(&self, f: usize, mut r: usize) -> Option<&MethodInfo> {
+        loop {
+            if let Some(m) = self.methods.iter().find(|m| m.func == f && m.owner == r) {
+                return Some(m);
+            }
+            r = self.rod_parent[r]?;
+        }
+    }
+
+    fn find_abstract(&mut self) {
+        self.rod_abstract = (0..self.rods.len())
+            .map(|r| {
+                self.funcs.iter().enumerate().find_map(|(f, info)| {
+                    let root = info.method?;
+                    if !self.descends(r, root) {
+                        return None;
+                    }
+                    self.nearest_method(f, r)
+                        .filter(|m| m.abstract_)
+                        .map(|_| f)
+                })
+            })
+            .collect();
     }
 
     fn prepass_rod(&mut self, start: usize) -> R<()> {
@@ -702,7 +951,31 @@ impl Parser {
                 "Ród bez miána? Nápiſz: «Ród Student ma miano i ocenę.»",
             ));
         }
-        if self.tok(i).kw == Some(Kw::Ma) || self.tok(i).k == K::P(":") {
+        // „Ród Dykcjonarz z rodu Kodownika ma …”
+        let mut parent_at = None;
+        if self.tok(i).kw == Some(Kw::Z) && self.tok(i + 1).norm == "rodu" {
+            let s = i + 2;
+            let mut j = s;
+            while is_name_word(self.tok(j)) {
+                j += 1;
+            }
+            if j == s {
+                return Err(err_at(
+                    self.tok(j),
+                    "Z rodu — ále którego? Nápiſz: «Ród Dykcjonarz z rodu Kodownika ma …».",
+                ));
+            }
+            parent_at = Some((s, j - s));
+            i = j;
+            if self.tok(i).k == K::P(",") {
+                i += 1;
+            }
+        }
+        let mut field_ids = Vec::new();
+        // Ród bez własnych pól: „Ród Kodownik.”, „Ród Dykcjonarz z rodu Kodownika.”
+        let bare = matches!(self.tok(i).k, K::P("." | "!" | ";"));
+        if bare {
+        } else if self.tok(i).kw == Some(Kw::Ma) || self.tok(i).k == K::P(":") {
             i += 1;
         } else {
             return Err(err_at(
@@ -713,8 +986,8 @@ impl Parser {
                 ),
             ));
         }
-        let mut field_ids = Vec::new();
-        loop {
+        while !bare {
+            let at = i;
             let mut f = Vec::new();
             while is_name_word(self.tok(i)) {
                 f.push(self.tok(i).clone());
@@ -741,7 +1014,7 @@ impl Parser {
                     self.fields.len() - 1
                 }
             };
-            field_ids.push(id);
+            field_ids.push((id, at));
             if self.tok(i).k == K::P(",") || matches!(self.tok(i).kw, Some(Kw::I | Kw::Oraz)) {
                 i += 1;
                 continue;
@@ -749,12 +1022,21 @@ impl Parser {
             break;
         }
         let (words, stems, display) = words_of(&name);
+        if self.rods.iter().any(|r| r.stems == stems) {
+            return Err(err_at(
+                &name[0],
+                format!("Dwa rody o iednym miániu „{display}”."),
+            ));
+        }
         self.rods.push(NamedInfo {
             words,
             stems,
             display,
         });
-        self.rod_fields.push(field_ids);
+        self.rod_fields.push(Vec::new());
+        self.rod_own_fields.push(field_ids);
+        self.rod_parent.push(None);
+        self.rod_parent_at.push(parent_at);
         Ok(())
     }
 
@@ -798,6 +1080,7 @@ impl Parser {
                 display: f.display.clone(),
                 cname: f.cname.clone(),
                 arity: f.arity,
+                method: f.method,
             })
             .collect();
         let builtin_count = BUILTINS.len();
@@ -810,13 +1093,12 @@ impl Parser {
             funcs,
             globals: self.globals,
             main,
-            rods: self
-                .rods
-                .iter()
-                .zip(&self.rod_fields)
-                .map(|(r, f)| RodDef {
-                    display: r.display.clone(),
-                    fields: f.clone(),
+            rods: (0..self.rods.len())
+                .map(|r| RodDef {
+                    display: self.rods[r].display.clone(),
+                    fields: self.rod_fields[r].clone(),
+                    parent: self.rod_parent[r],
+                    abstract_: self.rod_abstract[r].is_some(),
                 })
                 .collect(),
             fields: self.fields.iter().map(|f| f.display.clone()).collect(),
@@ -836,14 +1118,43 @@ impl Parser {
             return Err(self.err_here("Vczynku w vczynku piſáć nie godzi ſię."));
         }
         let fidx = self.func_at[&start];
-        let (_, params, colon) = parse_header(&self.toks, start)?;
-        self.pos = colon;
+        let h = parse_header(&self.toks, start)?;
+        let owner = match h.owner {
+            Some((at, len)) => Some(self.rod_named(at, len)?),
+            None => None,
+        };
+        self.pos = h.end;
+        if h.abstract_ {
+            // „Uczynek kodowanie z rodu Kodownika, przyjmujący tekst.” — bez ciała.
+            self.pos += 1;
+            let mut cparams = Vec::new();
+            for p in &h.params {
+                cparams.push(self.new_cname(&words_of(p).2));
+            }
+            self.func_defs.push(FuncDef {
+                index: fidx,
+                owner,
+                abstract_: true,
+                params: cparams,
+                locals: Vec::new(),
+                body: Vec::new(),
+            });
+            return Ok(());
+        }
         let base = self.scopes.len();
         self.fn_base = Some(base);
         self.fn_locals.clear();
         let mut frame = Vec::new();
+        // W uczynku rodu sam ród zwie się swoim mianem: „frazy Dykcjonarza”.
+        if let Some(o) = owner {
+            frame.push(VarEntry {
+                words: self.rods[o].words.clone(),
+                stems: self.rods[o].stems.clone(),
+                cname: SELF_CNAME.to_string(),
+            });
+        }
         let mut cparams = Vec::new();
-        for p in &params {
+        for p in &h.params {
             let (words, stems, display) = words_of(p);
             let cname = self.new_cname(&display);
             cparams.push(cname.clone());
@@ -864,6 +1175,8 @@ impl Parser {
         self.fn_base = None;
         self.func_defs.push(FuncDef {
             index: fidx,
+            owner,
+            abstract_: false,
             params: cparams,
             locals: std::mem::take(&mut self.fn_locals),
             body,
@@ -1615,6 +1928,17 @@ impl Parser {
                 Ok(Stmt::Remove { coll, index, line })
             }
             Kw::Zapisz | Kw::Dopisz => {
+                // „Zapisz bajty kodu do pliku „kod.bin”.” — chyba że „bajty pliku …” albo
+                // „bajty pisma …” to tu uczynek, albo „bajty” to sama rzecz.
+                let bytes = self.norm_at(0) == normalize("bajty")
+                    && self.starts_operand_strict(self.pos + 1)
+                    && !matches!(
+                        self.resolve(self.pos),
+                        Ok((Some(Found { kind: NK::Func(_), len: 2.., .. }), _))
+                    );
+                if bytes {
+                    self.pos += 1;
+                }
                 let content = self.parse_add()?;
                 self.expect_kw(
                     Kw::Do,
@@ -1626,6 +1950,7 @@ impl Parser {
                     content,
                     path,
                     append: kw == Kw::Dopisz,
+                    bytes,
                     line,
                 })
             }
@@ -1787,18 +2112,33 @@ impl Parser {
         {
             return self.parse_place();
         }
+        let t = self.peek().clone();
         let words = self.gather_name_words();
         if let Some(c) = self.lookup_var(&words) {
-            return Ok(Place::Var(c));
+            return self.var_place(&t, c);
         }
         Ok(Place::Var(self.declare(&words)))
+    }
+
+    /// Zmienna jako miejsce; sam ród w swoim uczynku miejscem nie jest.
+    fn var_place(&self, t: &Token, c: String) -> R<Place> {
+        if c == SELF_CNAME {
+            return Err(err_at(
+                t,
+                format!(
+                    "„{}” to tu ſam ród, którego vczynek trwá — iego ſámego podmienić nie można, ieno iego polá.",
+                    t.raw
+                ),
+            ));
+        }
+        Ok(Place::Var(c))
     }
 
     fn parse_place(&mut self) -> R<Place> {
         let t = self.peek().clone();
         let e = self.parse_postfix()?;
         match e {
-            Expr::Var(c) => Ok(Place::Var(c)),
+            Expr::Var(c) => self.var_place(&t, c),
             Expr::Index(c, i, l) => Ok(Place::Index(*c, *i, l)),
             Expr::Last(c, l) => Ok(Place::Last(*c, l)),
             Expr::Field(o, f, l) => Ok(Place::Field(*o, f, l)),
@@ -2157,6 +2497,22 @@ impl Parser {
                     }),
                     _,
                 )) => (100 + rid as i32, len),
+                // W uczynku rodu miano rodu znaczy sam ród, ale „iest Dykcjonarzem” pyta o ród.
+                Ok((
+                    Some(Found {
+                        kind: NK::Var(c),
+                        ..
+                    }),
+                    _,
+                )) if c == SELF_CNAME => {
+                    let r = self
+                        .find_names(self.pos)
+                        .into_iter()
+                        .filter(|f| matches!(f.kind, NK::Rod(_)))
+                        .max_by_key(|f| f.len)?;
+                    let NK::Rod(rid) = r.kind else { unreachable!() };
+                    (100 + rid as i32, r.len)
+                }
                 _ => return None,
             },
         };
@@ -2785,7 +3141,7 @@ impl Parser {
             let cfn = BUILTINS.iter().find(|b| b.2 == f.cname).unwrap().2;
             Ok(Expr::Builtin(cfn, args, line))
         } else {
-            Ok(Expr::Call(fidx - BUILTINS.len(), args))
+            Ok(Expr::Call(fidx - BUILTINS.len(), args, line))
         }
     }
 
@@ -2877,6 +3233,13 @@ impl Parser {
             return Err(self.expected("miána rodu po «nowy»"));
         };
         let NK::Rod(rid) = r.kind else { unreachable!() };
+        if let Some(f) = self.rod_abstract[rid] {
+            return Err(self.err_here(format!(
+                "Ród „{}” niedokończony: vczynek „{}” nie ma w nim ciáłá. Stwórz potomká, \
+                 który go ſpełni («Uczynek {} z rodu Potomká, …:»).",
+                self.rods[rid].display, self.funcs[f].display, self.funcs[f].display
+            )));
+        }
         self.pos += r.len;
         let _ = self.eat_kw(Kw::O) || self.eat_kw(Kw::Z) || self.eat_p(",");
         let mut fields = Vec::new();

@@ -22,6 +22,8 @@ pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> 
         tmp: 0,
         rody: rod_classes(prog),
         zrodla: zrodla.map(|z| z.iter().map(|s| s.lines().collect()).collect()),
+        self_rod: None,
+        metody: method_names(prog),
     };
 
     let mut funcs = String::new();
@@ -62,7 +64,7 @@ pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> 
     for (c, display) in &prog.globals {
         let _ = writeln!(out, "static W {c}; /* {} */", comment(display));
     }
-    for s in &prog.sigs {
+    for s in prog.sigs.iter().filter(|s| s.method.is_none()) {
         let _ = writeln!(out, "W {}({});", s.cname, params_decl(s.arity));
     }
     out.push('\n');
@@ -73,41 +75,111 @@ pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> 
     out
 }
 
-/// Klasa C++ dla rodu: miano klasy i miana pól (członków) w porządku pól rodu.
+/// Klasa C++ dla rodu: miano klasy i miana pól (członków) w porządku pól rodu
+/// (najpierw odziedziczone, które są członkami przodka).
 struct RodClass {
     class: String,
     members: Vec<String>,
+    /// Od którego miejsca zaczynają się pola własne.
+    own_from: usize,
+    /// Ród ma potomków (klasa nie jest `final`).
+    has_children: bool,
+}
+
+/// Słowa, których uczynek rodu nie może wziąć na miano metody: słowa kluczowe C++
+/// i uczynki, które każdy ród ma po `Rod` i `Rzecz`.
+const RESERVED: &[&str] = &[
+    "alignas", "alignof", "and", "asm", "auto", "bool", "break", "case", "catch", "char",
+    "class", "const", "consteval", "constexpr", "constinit", "continue", "decltype", "default",
+    "delete", "do", "double", "else", "enum", "explicit", "export", "extern", "false", "float",
+    "for", "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace", "new",
+    "noexcept", "not", "nullptr", "operator", "or", "private", "protected", "public",
+    "register", "requires", "return", "short", "signed", "sizeof", "static", "struct",
+    "switch", "template", "this", "throw", "true", "try", "typedef", "typeid", "typename",
+    "union", "unsigned", "using", "virtual", "void", "volatile", "while", "xor", "main",
+    "typ", "rodzaj", "prawdziwa", "dlugosc", "wypisz", "kopia", "pola", "pole", "miejsce",
+    "sam", "ten", "shared_from_this", "weak_from_this",
+];
+
+/// Miana metod C++ dla uczynków rodów: samo miano uczynku, jeśli wolne, inaczej `cname`.
+fn method_names(prog: &Program) -> Vec<Option<String>> {
+    let mut used: Vec<String> = Vec::new();
+    prog.sigs
+        .iter()
+        .map(|s| {
+            s.method?;
+            let id = crate::text::ascii_ident(&s.display);
+            let ok = !id.is_empty()
+                && !id.starts_with(|c: char| c.is_ascii_digit())
+                && !id.starts_with("sw_")
+                && !RESERVED.contains(&id.as_str())
+                && !used.contains(&id);
+            let name = if ok { id } else { s.cname.clone() };
+            used.push(name.clone());
+            Some(name)
+        })
+        .collect()
+}
+
+/// Rody po porządku: przodek zawsze przed potomkiem.
+fn rod_order(prog: &Program) -> Vec<usize> {
+    fn visit(prog: &Program, r: usize, done: &mut Vec<bool>, out: &mut Vec<usize>) {
+        if done[r] {
+            return;
+        }
+        if let Some(p) = prog.rods[r].parent {
+            visit(prog, p, done, out);
+        }
+        done[r] = true;
+        out.push(r);
+    }
+    let mut done = vec![false; prog.rods.len()];
+    let mut out = Vec::new();
+    for r in 0..prog.rods.len() {
+        visit(prog, r, &mut done, &mut out);
+    }
+    out
 }
 
 /// Miana klas i członków dla rodów, bez powtórzeń i bez słów kluczowych C++
 /// (członek kończy się na «_», a takiego słowa kluczowego nie ma).
 fn rod_classes(prog: &Program) -> Vec<RodClass> {
     let mut classes: Vec<String> = Vec::new();
-    prog.rods
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let mut id = crate::text::ascii_ident(&r.display);
-            if let Some(c) = id.get_mut(0..1) {
-                c.make_ascii_uppercase();
+    let mut out: Vec<Option<RodClass>> = (0..prog.rods.len()).map(|_| None).collect();
+    for i in rod_order(prog) {
+        let r = &prog.rods[i];
+        let mut id = crate::text::ascii_ident(&r.display);
+        if let Some(c) = id.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        let mut class = format!("Rod_{id}");
+        if id.is_empty() || classes.contains(&class) {
+            class = format!("Rod{i}_{id}");
+        }
+        classes.push(class.clone());
+        // Pola przodka są już członkami jego klasy: potomek ich nie powtarza.
+        let mut members: Vec<String> = match r.parent {
+            Some(p) => out[p].as_ref().unwrap().members.clone(),
+            None => Vec::new(),
+        };
+        let own_from = members.len();
+        for (k, &f) in r.fields.iter().enumerate().skip(own_from) {
+            let id = crate::text::ascii_ident(&prog.fields[f]);
+            let mut m = format!("{id}_");
+            if id.is_empty() || members.contains(&m) {
+                m = format!("{id}_{k}_");
             }
-            let mut class = format!("Rod_{id}");
-            if id.is_empty() || classes.contains(&class) {
-                class = format!("Rod{i}_{id}");
-            }
-            classes.push(class.clone());
-            let mut members: Vec<String> = Vec::new();
-            for (k, &f) in r.fields.iter().enumerate() {
-                let id = crate::text::ascii_ident(&prog.fields[f]);
-                let mut m = format!("{id}_");
-                if id.is_empty() || members.contains(&m) {
-                    m = format!("{id}_{k}_");
-                }
-                members.push(m);
-            }
-            RodClass { class, members }
-        })
-        .collect()
+            members.push(m);
+        }
+        let has_children = prog.rods.iter().any(|c| c.parent == Some(i));
+        out[i] = Some(RodClass {
+            class,
+            members,
+            own_from,
+            has_children,
+        });
+    }
+    out.into_iter().map(Option::unwrap).collect()
 }
 
 /// Ciało uczynku używa miana `name` (całego słowa, nie kawałka dłuższego miana).
@@ -165,6 +237,10 @@ struct Gen<'a> {
     tmp: usize,
     rody: Vec<RodClass>,
     zrodla: Option<Vec<Vec<&'a str>>>,
+    /// Ród, którego uczynek właśnie się przekłada (wtedy `ten` to `this`).
+    self_rod: Option<usize>,
+    /// Miano metody C++ dla każdego uczynku rodu (wedle `Program::sigs`).
+    metody: Vec<Option<String>>,
 }
 
 /// Miejsce rozłożone na: przygotowanie, odczyt i wzór zapisu (`@@` = nowa wartość).
@@ -191,44 +267,125 @@ impl Gen<'_> {
     /// wirtualne (miano, spis pól, dostęp do pola, kopia) nadpisuje po swojemu.
     fn rod_defs(&self) -> String {
         let mut s = String::new();
-        for (r, c) in self.prog.rods.iter().zip(&self.rody) {
+        for i in rod_order(self.prog) {
+            let r = &self.prog.rods[i];
+            let c = &self.rody[i];
             let cl = &c.class;
             let n = r.fields.len();
-            let _ = writeln!(s, "/* ród „{}” */", comment(&r.display));
-            let _ = writeln!(s, "class {cl} final : public Rod {{\npublic:");
-            for (m, &f) in c.members.iter().zip(&r.fields) {
-                let _ = writeln!(s, "    W {m}; /* {} */", comment(&self.prog.fields[f]));
-            }
-            let _ = writeln!(
-                s,
-                "\n    std::string_view rodzaj() const noexcept override {{ return {}; }}",
-                c_string(&r.display)
-            );
-            let _ = writeln!(
-                s,
-                "    std::span<const int> pola() const noexcept override {{ return numery_pol; }}"
-            );
-            s.push_str("    W &pole(std::size_t miejsce) override {\n        switch (miejsce) {\n");
-            for (k, m) in c.members.iter().enumerate() {
-                if k + 1 < n {
-                    let _ = writeln!(s, "        case {k}: return {m};");
-                } else {
-                    let _ = writeln!(s, "        default: return {m};");
+            let base = r.parent.map_or("Rod", |p| self.rody[p].class.as_str());
+            let fin = if c.has_children { "" } else { " final" };
+            match r.parent {
+                Some(p) => {
+                    let _ = writeln!(
+                        s,
+                        "/* ród „{}” z rodu „{}” */",
+                        comment(&r.display),
+                        comment(&self.prog.rods[p].display)
+                    );
+                }
+                None => {
+                    let _ = writeln!(s, "/* ród „{}” */", comment(&r.display));
                 }
             }
-            s.push_str("        }\n    }\n");
+            let _ = writeln!(s, "class {cl}{fin} : public {base} {{
+public:");
+            for (m, &f) in c.members.iter().zip(&r.fields).skip(c.own_from) {
+                let _ = writeln!(s, "    W {m}; /* {} */", comment(&self.prog.fields[f]));
+            }
+            if c.members.len() > c.own_from {
+                s.push('\n');
+            }
             let _ = writeln!(
                 s,
-                "    std::shared_ptr<Rzecz> kopia() const override {{ return std::make_shared<{cl}>(*this); }}"
+                "    std::string_view rodzaj() const noexcept override {{ return {}; }}",
+                c_string(&r.display)
             );
-            let ids: Vec<String> = r.fields.iter().map(|f| f.to_string()).collect();
-            let _ = writeln!(
-                s,
-                "\nprivate:\n    static constexpr std::array<int, {n}> numery_pol{{{}}};\n}};\n",
-                ids.join(", ")
-            );
+            // Potomek bez własnych pól ma te same pola co przodek: spis i dostęp dziedziczy.
+            let own = r.parent.is_none() || c.members.len() > c.own_from;
+            if own {
+                let _ = writeln!(
+                    s,
+                    "    std::span<const int> pola() const noexcept override {{ return numery_pol; }}"
+                );
+            }
+            if own && n > 0 {
+                s.push_str("    W &pole(std::size_t miejsce) override {\n        switch (miejsce) {\n");
+                for (k, m) in c.members.iter().enumerate() {
+                    if k + 1 < n {
+                        let _ = writeln!(s, "        case {k}: return {m};");
+                    } else {
+                        let _ = writeln!(s, "        default: return {m};");
+                    }
+                }
+                s.push_str("        }\n    }\n");
+            }
+            if !r.abstract_ {
+                let _ = writeln!(
+                    s,
+                    "    std::shared_ptr<Rzecz> kopia() const override {{ return std::make_shared<{cl}>(*this); }}"
+                );
+            }
+            // Uczynki rodu: wirtualne tam, gdzie je spisano najpierw, nadpisane u potomków.
+            let mut first = true;
+            for f in self.prog.funcs.iter().filter(|f| f.owner == Some(i)) {
+                let sig = &self.prog.sigs[f.index];
+                let root = sig.method.unwrap();
+                let name = self.metody[f.index].as_ref().unwrap();
+                let params = params_decl(sig.arity - 1);
+                let decl = if root != i {
+                    if f.abstract_ {
+                        format!("W {name}({params}) override = 0;")
+                    } else {
+                        format!("W {name}({params}) override;")
+                    }
+                } else if f.abstract_ {
+                    format!("virtual W {name}({params}) = 0;")
+                } else if self.prog.funcs.iter().any(|g| g.index == f.index && g.owner != f.owner) {
+                    // Wirtualny ieno wtedy, gdy któryś potomek go nadpisuje.
+                    format!("virtual W {name}({params});")
+                } else {
+                    format!("W {name}({params});")
+                };
+                if first {
+                    s.push_str("\n    /* uczynki rodu */\n");
+                    first = false;
+                }
+                let _ = writeln!(s, "    {decl} /* {} */", comment(&sig.display));
+            }
+            if own {
+                let ids: Vec<String> = r.fields.iter().map(|f| f.to_string()).collect();
+                let _ = writeln!(
+                    s,
+                    "\nprivate:\n    static constexpr std::array<int, {n}> numery_pol{{{}}};",
+                    ids.join(", ")
+                );
+            }
+            s.push_str("};\n\n");
         }
         s
+    }
+
+    /// Członek klasy dla pola `f`, jeśli to pole samego rodu w jego uczynku.
+    fn own_member(&self, o: &Expr, f: usize) -> Option<String> {
+        let r = self.self_rod?;
+        if !matches!(o, Expr::Var(c) if c == crate::parser::SELF_CNAME) {
+            return None;
+        }
+        let k = self.prog.rods[r].fields.iter().position(|&x| x == f)?;
+        Some(self.rody[r].members[k].clone())
+    }
+
+    /// Ród `r` to `anc` albo jego potomek.
+    fn descends(&self, mut r: usize, anc: usize) -> bool {
+        loop {
+            if r == anc {
+                return true;
+            }
+            match self.prog.rods[r].parent {
+                Some(p) => r = p,
+                None => return false,
+            }
+        }
     }
 
     fn lit(&mut self, s: &str) -> String {
@@ -249,10 +406,33 @@ impl Gen<'_> {
     }
 
     fn function(&mut self, out: &mut String, f: &FuncDef) {
+        if f.abstract_ {
+            return;
+        }
         let sig = &self.prog.sigs[f.index];
-        let _ = writeln!(out, "/* uczynek „{}” */", comment(&sig.display));
+        let head = match f.owner {
+            Some(o) => {
+                let _ = writeln!(
+                    out,
+                    "/* uczynek „{}” rodu „{}” */",
+                    comment(&sig.display),
+                    comment(&self.prog.rods[o].display)
+                );
+                format!(
+                    "{}::{}",
+                    self.rody[o].class,
+                    self.metody[f.index].as_ref().unwrap()
+                )
+            }
+            None => {
+                let _ = writeln!(out, "/* uczynek „{}” */", comment(&sig.display));
+                sig.cname.clone()
+            }
+        };
         let mut body = String::new();
+        self.self_rod = f.owner;
         self.block(&mut body, &f.body, 1);
+        self.self_rod = None;
         let params: Vec<String> = f
             .params
             .iter()
@@ -264,7 +444,10 @@ impl Gen<'_> {
                 }
             })
             .collect();
-        let _ = writeln!(out, "W {}({}) {{", sig.cname, params.join(", "));
+        let _ = writeln!(out, "W {head}({}) {{", params.join(", "));
+        if f.owner.is_some() && uses_name(&body, crate::parser::SELF_CNAME) {
+            let _ = writeln!(out, "    W {} = sam();", crate::parser::SELF_CNAME);
+        }
         for (c, display) in &f.locals {
             let _ = writeln!(out, "    W {c}; /* {} */", comment(display));
         }
@@ -353,7 +536,28 @@ impl Gen<'_> {
                 let (a, b) = (self.expr(a), self.expr(b));
                 format!("sw_sad(sw_prawdziwe({a}) || sw_prawdziwe({b}))")
             }
-            Expr::Call(i, args) => format!("{}({})", self.prog.sigs[*i].cname, self.args(args)),
+            Expr::Call(i, args, l) => match self.prog.sigs[*i].method {
+                None => format!("{}({})", self.prog.sigs[*i].cname, self.args(args)),
+                Some(root) => {
+                    let name = self.metody[*i].clone().unwrap();
+                    let rest = self.args(&args[1..]);
+                    // Uczynek tej samej linii na samym rodzie: zwykłe wołanie metody (`this`).
+                    let on_self = matches!(&args[0], Expr::Var(c) if c == crate::parser::SELF_CNAME)
+                        && self.self_rod.is_some_and(|r| self.descends(r, root));
+                    if on_self {
+                        format!("{name}({rest})")
+                    } else {
+                        let recv = self.expr(&args[0]);
+                        let sig = &self.prog.sigs[*i];
+                        format!(
+                            "sw_ku<{}>({recv}, {}, {}, {l})->{name}({rest})",
+                            self.rody[root].class,
+                            c_string(&sig.display),
+                            c_string(&self.prog.rods[root].display)
+                        )
+                    }
+                }
+            },
             Expr::Builtin(f, args, l) if args.is_empty() => format!("{f}({l})"),
             Expr::Builtin(f, args, l) => format!("{f}({}, {l})", self.args(args)),
             Expr::IsType(a, code, _) if *code >= 100 => {
@@ -385,7 +589,10 @@ impl Gen<'_> {
                 format!("sw_element({c}, {i}, {l})")
             }
             Expr::Last(c, l) => format!("sw_ostatni({}, {l})", self.expr(c)),
-            Expr::Field(o, f, l) => format!("sw_pole({}, {f}, {l})", self.expr(o)),
+            Expr::Field(o, f, l) => match self.own_member(o, *f) {
+                Some(m) => m,
+                None => format!("sw_pole({}, {f}, {l})", self.expr(o)),
+            },
             Expr::List(items) => {
                 if items.is_empty() {
                     "sw_regestr_nowy()".to_string()
@@ -504,6 +711,14 @@ impl Gen<'_> {
                     prelude: vec![format!("W {tc} = {ce};")],
                     get: format!("sw_ostatni({tc}, {l})"),
                     set: format!("sw_ustaw_ostatni({tc}, @@, {l});"),
+                }
+            }
+            Place::Field(o, f, _) if self.own_member(o, *f).is_some() => {
+                let m = self.own_member(o, *f).unwrap();
+                PlaceCode {
+                    prelude: vec![],
+                    get: m.clone(),
+                    set: format!("{m} = @@;"),
                 }
             }
             Place::Field(o, f, l) => {
@@ -755,14 +970,13 @@ impl Gen<'_> {
                 content,
                 path,
                 append,
+                bytes,
                 line: l,
             } => {
                 let c = self.expr(content);
                 let p = self.expr(path);
-                line(
-                    out,
-                    &format!("sw_zapisz({c}, {p}, {append}, {l});"),
-                );
+                let f = if *bytes { "sw_zapisz_bajty" } else { "sw_zapisz" };
+                line(out, &format!("{f}({c}, {p}, {append}, {l});"));
             }
         }
     }

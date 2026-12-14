@@ -482,7 +482,7 @@ Ieśli x iest liczbą: …                       (całkowitą albo ułamkiem)
 Ieśli x iest liczbą całkowitą: …
 Ieśli x iest ułamkiem / pismem / regestrem / spisem / nicością: …
 Ieśli x iest prawdą albo fałszem: …
-Ieśli gość iest Żakiem: …                    (ród)
+Ieśli gość iest Żakiem: …                    (ród albo jego potomek)
 Obwieść rodzaj z x.                          (np. „liczba”, „pismo”, „Żak”)
 ```
 
@@ -569,6 +569,18 @@ Przenieś plik „a.txt” do „kronika/a.txt”.    (też zmienia miano)
 Obwieść zawartość katalogu „kronika”.        (regestr mian, alfabetycznie)
 ```
 
+**Pliki dwójkowe (bajty):**
+
+```
+Zapisz bajty kod do pliku „kod.bin”.         (regestr liczb 0–255, surowo)
+Dopisz bajty regestr z 0 i 255 do pliku „kod.bin”.
+Niechay b będzie bajty pliku „kod.bin”.       (regestr liczb 0–255)
+Obwieść bajty pisma „żółć”.                   ([197; 188; 195; 179; 197; 130; 196; 135])
+Obwieść pismo z bajtów b.                     (z UTF-8 z powrotem w pismo)
+```
+
+Liczba spoza 0–255 albo rzecz niebędąca liczbą w regestrze bajtów daje klątwę.
+
 ### Ekran
 
 ```
@@ -645,6 +657,9 @@ porównań: w `silnia z n minus ieden` rzeczą jest `n minus ieden`.
 | rozcięcie | `rozcięcie „Psałterz; Kochanowski; 1579” przez „;”` | `[„Psałterz”; „Kochanowski”; 1579]` (tnie po wskazanym znaku, spacje po bokach odrzuca, liczby rozpoznaje) |
 | treść pliku | `treść pliku „a.txt”` | całe pismo |
 | wiersze pliku | `wiersze pliku „a.txt”` | regestr wierszy |
+| bajty pliku | `bajty pliku „a.bin”` | regestr liczb 0–255 |
+| bajty pisma | `bajty pisma „ż”` | `[197; 188]` (UTF-8) |
+| pismo z bajtów | `pismo z bajtów regestr z 197 i 188` | `ż` |
 | największy | `największy z liczb` | największy element |
 | najmniejszy | `najmniejszy z liczb` | najmniejszy element |
 | kopia | `kopia listy` | płytka kopia regestru albo rodu |
@@ -677,6 +692,67 @@ Obwieść miano studenta.
 Odtąd średnia studenta iest cztery.
 Obwieść „{miano żaka} {nazwisko żaka}”.
 ```
+
+Ród bez pól spisuje się samą kropką: `Ród Kustosz.`
+
+### Potomkowie (dziedziczenie)
+
+```
+Ród Figura ma miano.
+Ród Prostokąt z rodu Figury ma szerokość i wysokość.
+Ród Kwadrat z rodu Prostokąta.
+```
+
+`z rodu <Przodek>` czyni ród potomkiem. Potomek ma najpierw wszystkie pola przodka,
+a po nich swoje. Pola, które ma już przodek, nie wolno spisać drugi raz. Kolejność rodów
+w pliku nie ma znaczenia, ale ród nie może być własnym przodkiem.
+
+`x iest Figurą` jest prawdą także dla Prostokąta i Kwadratu, bo potomek iest rodem
+swego przodka.
+
+### Uczynki rodu (metody)
+
+```
+Uczynek opis z rodu Figury:
+    Oddaj „{miano figury}: pole {pole powierzchni z figury}”.
+
+Uczynek rozciągnięcie z rodu Prostokąta, przyimuiący ile:
+    Odtąd szerokość prostokąta będzie szerokość prostokąta razy ile.
+    Oddaj prostokąt.
+```
+
+`z rodu <Ród>` w nagłówku przypisuje uczynek rodowi. Wewnątrz uczynku miano rodu
+w dowolnym przypadku (`figura`, `figury`, `prostokąt`…) oznacza **ten ród, na którym
+uczynek pracuje**, czyli `this`. Jego pola można zmieniać, ale jego samego podmienić nie można.
+
+**Wywołanie:** ród podaje się jako pierwszą rzecz:
+
+```
+Obwieść opis z kwadratu.
+Uczyń rozciągnięcie z p i 10.
+```
+
+**Nadpisanie:** potomek może spisać uczynek o tym samym mianie i z tą samą liczbą rzeczy.
+Wtedy przy wywołaniu rozstrzyga ród rzeczy, a nie miano zmienney: `opis z figury`
+dla Koła woła uczynek Koła. Uczynek o tym samym mianie w rodzie niespokrewnionym
+jest grzechem. Ród niebędący rodem uczynku (np. liczba) daje klątwę.
+
+### Rody niedokończone (abstrakcyjne)
+
+```
+Uczynek pole powierzchni z rodu Figury.
+```
+
+Nagłówek zakończony kropką zamiast dwukropka zapowiada uczynek bez ciała. Ród, który
+ma taki uczynek, a nie dostał ciała ani od siebie, ani od przodka, iest **niedokończony**
+i `nowa Figura` jest grzechem. Ciało daje mu potomek:
+
+```
+Uczynek pole powierzchni z rodu Koła:
+    Oddaj trzy razy promień koła razy promień koła.
+```
+
+Uczynki z ciałem mogą wołać te niedokończone; przy biegu zadziała ciało potomka.
 
 ### Księgi (wiele plików)
 
@@ -741,8 +817,9 @@ nagłówek    := "Ieśli" warunek | "Póki" warunek ["czyń"] | "Zawsze" ["czyń
              | "Bez końca" ["czyń"] | "Powtórz" wyr "razy"
              | "Dla każdego" miano "od" wyr "do" wyr ["co" wyr] ["czyń"]
              | "Dla każdego" miano ("z"|"w") wyr ["czyń"]
-uczynek     := "Uczynek" miano [","] [("przyimuiący"|"z"|"o"|"dla"|"od"|"na") miano {("," | "i") miano}] ":" ciało
-ród         := "Ród" miano ("ma" | ":") pole {("," | "i") pole} "."
+uczynek     := "Uczynek" miano ["z rodu" miano] [","] [("przyimuiący"|"z"|"o"|"dla"|"od"|"na") miano {("," | "i") miano}] ":" ciało
+             | "Uczynek" miano "z rodu" miano [","] [… rzeczy …] "."       (bez ciała)
+ród         := "Ród" miano ["z rodu" miano] [("ma" | ":") pole {("," | "i") pole}] "."
 ```
 
 | Chcę… | Piszę |
@@ -763,8 +840,12 @@ ród         := "Ród" miano ("ma" | ":") pole {("," | "i") pole} "."
 | długość | `długość listy` |
 | struktura | `Ród Punkt ma szerokość i wysokość.` / `nowy Punkt o szerokości 1 i wysokości 2` |
 | pole | `szerokość punktu` |
+| dziedziczenie | `Ród Kwadrat z rodu Prostokąta.` |
+| metoda | `Uczynek opis z rodu Figury: …` / `opis z kwadratu` |
+| metoda abstrakcyjna | `Uczynek pole z rodu Figury.` |
 | sortowanie | `Posortuj listę według pola malejąco.` |
 | plik | `Zapisz x do pliku „a.txt”.`, `wiersze pliku „a.txt”` |
+| plik binarny | `Zapisz bajty r do pliku „a.bin”.`, `bajty pliku „a.bin”` |
 | słownik | `spis, gdzie „a” ma 1 i „b” ma 2`, `ceny pod „a”` |
 | list comprehension | `x razy x dla każdego x z liczb, które są parzyste` |
 | filter | `wszystkie liczby, które są większe niż 3` |
