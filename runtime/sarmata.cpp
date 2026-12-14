@@ -27,6 +27,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <span>
 #include <string>
 #include <string_view>
@@ -100,6 +101,7 @@ public:
     double d() const noexcept { return t_ == Typ::Liczba ? static_cast<double>(i_) : f_; }
 
     Rzecz *rzecz() const noexcept { return r_.get(); }
+    const std::shared_ptr<Rzecz> &wskaznik() const noexcept { return r_; }
     Pismo &pismo() const noexcept;
     Regestr &regestr() const noexcept;
     Spis &spis() const noexcept;
@@ -344,12 +346,15 @@ private:
 };
 
 /* Ród: abstrakcyjny przodek rodów Waszmości. Skryba wydaje dla każdego rodu klasę pochodną
- * z polami po imieniu, a ta nadpisuje miano, spis pól, dostęp do pola i kopię. */
-class Rod : public Rzecz {
+ * z polami po imieniu, a ta nadpisuje miano, spis pól, dostęp do pola i kopię. Ród z rodu
+ * (dziedziczenie) to klasa pochodna klasy przodka; uczynki rodu to jej metody wirtualne.
+ * Rody żyją zawsze pod std::shared_ptr, więc metoda może podać dalej samą siebie (sam()). */
+class Rod : public Rzecz, public std::enable_shared_from_this<Rod> {
 public:
     /* Numery pól (w tablicy sw_pole_nazwy) w porządku, w jakim ród je wylicza. */
     virtual std::span<const int> pola() const noexcept = 0;
-    virtual W &pole(std::size_t miejsce) = 0;
+    /* Pole na miejscu z pola(); ród bez pól nie ma czego dać. */
+    virtual W &pole(std::size_t) { throw std::out_of_range("ród bez pól"); }
     const W &pole(std::size_t miejsce) const { return const_cast<Rod *>(this)->pole(miejsce); }
 
     std::optional<std::size_t> miejsce(int pole) const noexcept {
@@ -359,13 +364,19 @@ public:
         return static_cast<std::size_t>(it - p.begin());
     }
 
+    W sam();
+
     Typ typ() const noexcept final { return Typ::Rod; }
     bool prawdziwa() const noexcept final { return true; }
     std::optional<std::size_t> dlugosc() const noexcept final { return std::nullopt; }
     void wypisz(std::string &out, bool, int glebia) const final {
         out += rodzaj();
-        out += " { ";
         auto p = pola();
+        if (p.empty()) {
+            out += " {}";
+            return;
+        }
+        out += " { ";
         for (std::size_t k = 0; k < p.size(); k++) {
             if (k) out += "; ";
             out += sw_pole_nazwy[p[k]];
@@ -1026,6 +1037,23 @@ inline W &sw_pole_ref(const W &o, int pole, int L) {
 }
 
 inline W sw_pole(const W &o, int pole, int L) { return sw_pole_ref(o, pole, L); }
+
+/* Ród, którego uczynek trwa, jako wartość programu (w uczynku rodu zwie się «ten»). */
+inline W Rod::sam() { return W(shared_from_this()); }
+
+/* «kodowanie z kodownika i tekstu»: rzecz zerowa musi być rodu R (albo jego potomkiem);
+ * metodę wybiera potem jej klasa (wirtualnie). Wskaźnik dzielony trzyma ród przy życiu,
+ * póki metoda trwa. */
+template <std::derived_from<Rod> R>
+std::shared_ptr<R> sw_ku(const W &a, std::string_view uczynek, std::string_view rod, int L) {
+    std::shared_ptr<R> r;
+    if (a.typ() == Typ::Rod) r = std::dynamic_pointer_cast<R>(a.wskaznik());
+    if (!r) {
+        std::string_view dano = a.typ() == Typ::Rod ? a.rod().rodzaj() : sw_typ(a);
+        sw_grzech(L, "Vczynek „{}” przyſtoi rodowi {} (y iego potomkom), á dano mu: {}.", uczynek, rod, dano);
+    }
+    return r;
+}
 inline void sw_ustaw_pole(const W &o, int pole, const W &v, int L) { sw_pole_ref(o, pole, L) = v; }
 
 /* ─────────── sortowanie (stateczne, przez scalanie) ─────────── */
@@ -1237,6 +1265,49 @@ inline void sw_zapisz(const W &tresc, const W &p, bool dopisz, int L) {
     }
     std::fwrite(out.data(), 1, out.size(), f.get());
 }
+
+/* «Zapisz bajty kodu do pliku „kod.bin”»: regestr liczb od 0 do 255 idzie do pliku surowo. */
+inline std::string sw_na_bajty(const W &r, int L) {
+    if (r.typ() != Typ::Regestr) sw_grzech(L, "Bájty to regeſtr liczb od 0 do 255, á tu ieſt: {}.", sw_typ(r));
+    std::string out;
+    out.reserve(r.regestr().elementy().size());
+    std::size_t k = 0;
+    for (const W &b : r.regestr().elementy()) {
+        k++;
+        if (b.typ() != Typ::Liczba || b.i() < 0 || b.i() > 255)
+            sw_grzech(L, "Bájt nr {} nie ieſt liczbą od 0 do 255.", k);
+        out.push_back(static_cast<char>(static_cast<unsigned char>(b.i())));
+    }
+    return out;
+}
+
+inline void sw_zapisz_bajty(const W &bajty, const W &p, bool dopisz, int L) {
+    std::string out = sw_na_bajty(bajty, L);
+    std::string path = sw_sciezka(p, L);
+    Plik f(std::fopen(path.c_str(), dopisz ? "ab" : "wb"));
+    if (!f) sw_grzech(L, "Do pliku „{}” piſáć nie podobná.", path);
+    if (std::fwrite(out.data(), 1, out.size(), f.get()) != out.size())
+        sw_grzech(L, "Do pliku „{}” nie zapiſáło ſię wſzyſtko.", path);
+}
+
+inline W sw_z_bajtow(std::string_view d) {
+    W w = sw_regestr_nowy();
+    w.regestr().elementy().reserve(d.size());
+    for (unsigned char c : d) sw_wloz(w, sw_liczba(c));
+    return w;
+}
+
+/* «bajty pliku „kod.bin”»: regestr liczb od 0 do 255. */
+inline W sw_b_bajty_pliku(const W &p, int L) { return sw_z_bajtow(sw_b_tresc(p, L).pismo().tresc()); }
+
+/* «bajty pisma „ż”»: pismo w UTF-8, bajt po bajcie ([197; 188]). */
+inline W sw_b_bajty_pisma(const W &p, int L) {
+    if (p.typ() != Typ::Pismo) sw_grzech(L, "Bájty piſmá dobywá ſię z piſmá, nie z: {}.", sw_typ(p));
+    return sw_z_bajtow(p.pismo().tresc());
+}
+
+/* «pismo z bajtów [197; 188]»: z powrotem „ż”. */
+inline W sw_b_pismo_z_bajtow(const W &r, int L) { return sw_pismo(sw_na_bajty(r, L)); }
 
 /* ─────────── uczynki wbudowane ─────────── */
 

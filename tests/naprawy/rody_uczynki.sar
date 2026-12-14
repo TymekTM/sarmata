@@ -1,0 +1,41 @@
+Ród Figura ma miano.
+Ród Prostokąt z rodu Figury ma szerokość i wysokość.
+Ród Koło z rodu Figury ma promień.
+Ród Kwadrat z rodu Prostokąta.
+
+Uczynek pole powierzchni z rodu Figury.
+
+Uczynek opis z rodu Figury:
+    Oddaj „{miano figury}: pole {pole powierzchni z figury}”.
+
+Uczynek pole powierzchni z rodu Prostokąta:
+    Oddaj szerokość prostokąta razy wysokość prostokąta.
+
+Uczynek pole powierzchni z rodu Koła:
+    Oddaj trzy razy promień koła razy promień koła.
+
+Uczynek rozciągnięcie z rodu Prostokąta, przyjmujący ile:
+    Odtąd szerokość prostokąta będzie szerokość prostokąta razy ile.
+    Oddaj prostokąt.
+
+Uczynek pokaż wszystko, przyjmujący figury:
+    Dla każdej figury z figur, obwieść opis z figury.
+
+Niechaj figury będą regestr z nowy Prostokąt o mianie „p”, szerokości 2 i wysokości 3, nowe Koło o mianie „k” i promieniu 2, nowy Kwadrat o mianie „q”, szerokości 4 i wysokości 4.
+Uczyń pokaż wszystko z figur.
+Niechaj p będzie pierwszy element figur.
+Uczyń rozciągnięcie z p i 10.
+Obwieść opis z p.
+Ieśli ostatni element figur jest Prostokątem, obwieść „kwadrat to prostokąt”.
+Ieśli ostatni element figur jest Kołem, obwieść „źle”.
+Obwieść ostatni element figur.
+
+Zapisz bajty bajty pisma „Zażółć” do pliku „raport.txt”.
+Niechaj b będzie bajty pliku „raport.txt”.
+Obwieść b.
+Obwieść pismo z bajtów b.
+Spróbuj:
+    Obwieść opis z 5.
+A w razie biedy, zwanej kłopotem:
+    Obwieść „kłopot: {kłopot}”.
+Amen.

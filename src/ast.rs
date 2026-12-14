@@ -62,8 +62,8 @@ pub enum Expr {
     // Wiersz pisma: prawdziwość nie grzeszy, więc bieg go nie potrzebuje, ale drzewo go zna.
     #[allow(dead_code)]
     Or(Box<Expr>, Box<Expr>, usize),
-    /// Uczynek Waszmości: indeks w `Program::funcs`.
-    Call(usize, Vec<Expr>),
+    /// Uczynek Waszmości: indeks w `Program::sigs`, rzeczy i wiersz pisma.
+    Call(usize, Vec<Expr>, usize),
     /// Uczynek wbudowany: nazwa funkcji w biegu (runtime) C++.
     Builtin(&'static str, Vec<Expr>, usize),
     Index(Box<Expr>, Box<Expr>, usize),
@@ -155,6 +155,8 @@ pub enum Stmt {
         content: Expr,
         path: Expr,
         append: bool,
+        /// „Zapisz bajty …”: regestr liczb 0–255 idzie do pliku surowo, bajt po bajcie.
+        bytes: bool,
         line: usize,
     },
     /// „Spróbuj: … A w razie biedy, zwanej X: …”
@@ -172,6 +174,11 @@ pub enum Stmt {
 #[derive(Clone, Debug)]
 pub struct FuncDef {
     pub index: usize,
+    /// Ród, w którym uczynek spisano („Uczynek kodowanie z rodu Kodownika”); wtedy
+    /// rzeczą zerową jest sam ród (w C++ `ten`), a `params` to rzeczy po niej.
+    pub owner: Option<usize>,
+    /// Uczynek rodu bez ciała (nagłówek kończy kropka): potomkowie muszą go spełnić.
+    pub abstract_: bool,
     pub params: Vec<String>,
     /// (miano w C++, miano z pisma)
     pub locals: Vec<(String, String)>,
@@ -182,13 +189,21 @@ pub struct FuncDef {
 pub struct FuncSig {
     pub display: String,
     pub cname: String,
+    /// Ile rzeczy bierze wołanie; w uczynku rodu pierwsza z nich to sam ród.
     pub arity: usize,
+    /// Uczynek rodu: najstarszy ród, który go spisał (w C++ tam stoi `virtual`).
+    pub method: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
 pub struct RodDef {
     pub display: String,
+    /// Wszystkie pola: najpierw odziedziczone po przodku, potem własne.
     pub fields: Vec<usize>,
+    /// Przodek („Ród Dykcjonarz z rodu Kodownika”).
+    pub parent: Option<usize>,
+    /// Ród ma uczynek bez ciała, którego nikt po drodze nie spełnił: «nowy» go nie stworzy.
+    pub abstract_: bool,
 }
 
 #[derive(Clone, Debug)]

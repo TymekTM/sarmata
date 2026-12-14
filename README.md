@@ -261,6 +261,23 @@ Odtąd średnia studenta iest cztery.
 
 Pole czyta się, stawiając jego miano przed rzeczą: `nazwisko żaka`, `średnia studenta`.
 
+Ród może mieć przodka i własne uczynki (metody), także niedokończone (abstrakcyjne):
+
+```
+Ród Figura ma miano.
+Ród Koło z rodu Figury ma promień.
+
+Uczynek pole powierzchni z rodu Figury.
+
+Uczynek pole powierzchni z rodu Koła:
+    Oddaj trzy razy promień koła razy promień koła.
+
+Obwieść pole powierzchni z nowego Koła o mianie „k” i promieniu 2.
+```
+
+Wewnątrz uczynku rodu miano rodu (`koła`) oznacza ten ród, na którym uczynek pracuje.
+Przy wywołaniu rozstrzyga ród rzeczy, jak metoda wirtualna.
+
 ### Księgi (wiele plików)
 
 ```

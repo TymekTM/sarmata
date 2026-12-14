@@ -44,7 +44,11 @@ Odmiana też działa sama: `liczba`, `liczbę`, `liczby`, `liczbą` to jedna zmi
 | comment | **przypis** / **glosa** | cały wiersz, patrz niżej |
 | list / array | **regestr** | liczony od jedynki |
 | dictionary / map | **spis** | |
-| struct / class | **ród** | same pola, bez metod |
+| struct / class | **ród** | pola i uczynki rodu |
+| inheritance | **z rodu** | `Ród Kwadrat z rodu Prostokąta.` |
+| method | **uczynek rodu** | `Uczynek opis z rodu Figury:` |
+| abstract method | **uczynek bez ciała** | nagłówek kończy kropka |
+| this / self | miano rodu wewnątrz jego uczynku | `promień koła` |
 | field | **pole** | |
 | object / instance | **nowy Żak**, **nowy Punkt** | `nowy` + miano rodu |
 | function | **uczynek** | |
