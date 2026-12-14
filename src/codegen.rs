@@ -20,8 +20,7 @@ pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> 
         lits: Vec::new(),
         lit_ids: HashMap::new(),
         tmp: 0,
-        proby: 0,
-        petle: Vec::new(),
+        rody: rod_classes(prog),
         zrodla: zrodla.map(|z| z.iter().map(|s| s.lines().collect()).collect()),
     };
 
@@ -30,7 +29,7 @@ pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> 
         g.function(&mut funcs, f);
     }
     let mut main = String::new();
-    g.block(&mut main, &prog.main, 1);
+    g.block(&mut main, &prog.main, 2);
 
     let mut out = String::new();
     let (head, tail) = RUNTIME
@@ -40,7 +39,7 @@ pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> 
     out.push_str(&g.tables());
     let _ = writeln!(
         out,
-        "#define SW_WIERSZE_PISMA {}\nstatic const char *const sw_pisma[] = {{{}}};",
+        "inline constexpr int SW_WIERSZE_PISMA = {};\ninline constexpr std::string_view sw_pisma[] = {{{}}};",
         crate::error::WIERSZE_PISMA,
         pisma
             .iter()
@@ -52,37 +51,84 @@ pub fn generate(prog: &Program, pisma: &[String], zrodla: Option<&[String]>) -> 
 
     out.push_str(PROGRAM_MARK);
     out.push('\n');
-    let _ = writeln!(out, "static W sw_lit[{}];", g.lits.len().max(1));
+    out.push_str(&g.rod_defs());
+    if !g.lits.is_empty() {
+        out.push_str("/* piſmá ſtałe */\nstatic const W sw_lit[] = {\n");
+        for s in &g.lits {
+            let _ = writeln!(out, "    sw_pismo_n({}, {}),", c_string(s), s.len());
+        }
+        out.push_str("};\n\n");
+    }
     for (c, display) in &prog.globals {
         let _ = writeln!(out, "static W {c}; /* {} */", comment(display));
     }
     for s in &prog.sigs {
-        let _ = writeln!(out, "static W {}({});", s.cname, params_decl(s.arity, None));
+        let _ = writeln!(out, "W {}({});", s.cname, params_decl(s.arity));
     }
     out.push('\n');
     out.push_str(&funcs);
-    out.push_str("int main(int argc, char **argv) {\n    sw_start(argc, argv);\n");
-    for (i, s) in g.lits.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            "    sw_lit[{i}] = sw_pismo_n({}, {});",
-            c_string(s),
-            s.len()
-        );
-    }
+    out.push_str("int main(int argc, char **argv) {\n    return sw_bieg(argc, argv, [] {\n");
     out.push_str(&main);
-    out.push_str("    sw_koniec();\n    return 0;\n}\n");
+    out.push_str("    });\n}\n");
     out
+}
+
+/// Klasa C++ dla rodu: miano klasy i miana pól (członków) w porządku pól rodu.
+struct RodClass {
+    class: String,
+    members: Vec<String>,
+}
+
+/// Miana klas i członków dla rodów, bez powtórzeń i bez słów kluczowych C++
+/// (członek kończy się na «_», a takiego słowa kluczowego nie ma).
+fn rod_classes(prog: &Program) -> Vec<RodClass> {
+    let mut classes: Vec<String> = Vec::new();
+    prog.rods
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mut id = crate::text::ascii_ident(&r.display);
+            if let Some(c) = id.get_mut(0..1) {
+                c.make_ascii_uppercase();
+            }
+            let mut class = format!("Rod_{id}");
+            if id.is_empty() || classes.contains(&class) {
+                class = format!("Rod{i}_{id}");
+            }
+            classes.push(class.clone());
+            let mut members: Vec<String> = Vec::new();
+            for (k, &f) in r.fields.iter().enumerate() {
+                let id = crate::text::ascii_ident(&prog.fields[f]);
+                let mut m = format!("{id}_");
+                if id.is_empty() || members.contains(&m) {
+                    m = format!("{id}_{k}_");
+                }
+                members.push(m);
+            }
+            RodClass { class, members }
+        })
+        .collect()
+}
+
+/// Ciało uczynku używa miana `name` (całego słowa, nie kawałka dłuższego miana).
+fn uses_name(body: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    body.match_indices(name).any(|(i, _)| {
+        let before = body[..i].chars().next_back();
+        let after = body[i + name.len()..].chars().next();
+        !before.is_some_and(ident) && !after.is_some_and(ident)
+    })
 }
 
 /// Nagłówek C++ pętli `od a do b co st` (bez klamry). Krok czyni się tylko, gdy zostało doń
 /// miejsca, by u granicy liczby („do 9223372036854775807”) licznik nie przewinął się na
 /// ujemne i pętla nie kręciła się bez końca.
 fn range_for(k: &str, ok: &str, a: &str, b: &str, st: &str) -> String {
-    let u = "(unsigned long long)";
+    let u = |x: &str| format!("static_cast<unsigned long long>({x})");
+    let (ub, uk, ust) = (u(b), u(k), u(st));
     format!(
         "for (long long {k} = {a}, {ok} = {st} > 0 ? {a} <= {b} : {a} >= {b}; {ok}; \
-         {ok} = {st} > 0 ? {u}{b} - {u}{k} >= {u}{st} : {u}{k} - {u}{b} >= 0ULL - {u}{st}, \
+         {ok} = {st} > 0 ? {ub} - {uk} >= {ust} : {uk} - {ub} >= 0ULL - {ust}, \
          {k} = {ok} ? {k} + {st} : {k})"
     )
 }
@@ -91,17 +137,8 @@ fn comment(s: &str) -> String {
     s.replace("*/", "* /")
 }
 
-fn params_decl(arity: usize, names: Option<&[String]>) -> String {
-    if arity == 0 {
-        return "void".to_string();
-    }
-    (0..arity)
-        .map(|i| match names {
-            Some(n) => format!("W {}", n[i]),
-            None => "W".to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+fn params_decl(arity: usize) -> String {
+    vec!["W"; arity].join(", ")
 }
 
 fn c_string(s: &str) -> String {
@@ -126,10 +163,7 @@ struct Gen<'a> {
     lits: Vec<String>,
     lit_ids: HashMap<String, usize>,
     tmp: usize,
-    /// Ile «Spróbuj» otwartych w bieżącym uczynku — tyle trzeba zdjąć przy «Zwróć».
-    proby: usize,
-    /// Głębokość prób przy wejściu w każdą otwartą pętlę (dla «Przerwij»/«Dalej»).
-    petle: Vec<usize>,
+    rody: Vec<RodClass>,
     zrodla: Option<Vec<Vec<&'a str>>>,
 }
 
@@ -142,48 +176,58 @@ struct PlaceCode {
 
 impl Gen<'_> {
     fn tables(&self) -> String {
-        let p = self.prog;
-        let mut s = String::from("/* rody i pola */\n");
-        for (i, r) in p.rods.iter().enumerate() {
+        let nazwy: Vec<String> = self.prog.fields.iter().map(|f| c_string(f)).collect();
+        format!(
+            "/* miana pól we wszystkich rodach */\ninline constexpr std::string_view sw_pole_nazwy[] = {{{}}};\n",
+            if nazwy.is_empty() {
+                "\"\"".to_string()
+            } else {
+                nazwy.join(", ")
+            }
+        )
+    }
+
+    /// Każdy ród to klasa pochodna abstrakcyjnego `Rod`: pola są jej członkami, a uczynki
+    /// wirtualne (miano, spis pól, dostęp do pola, kopia) nadpisuje po swojemu.
+    fn rod_defs(&self) -> String {
+        let mut s = String::new();
+        for (r, c) in self.prog.rods.iter().zip(&self.rody) {
+            let cl = &c.class;
+            let n = r.fields.len();
+            let _ = writeln!(s, "/* ród „{}” */", comment(&r.display));
+            let _ = writeln!(s, "class {cl} final : public Rod {{\npublic:");
+            for (m, &f) in c.members.iter().zip(&r.fields) {
+                let _ = writeln!(s, "    W {m}; /* {} */", comment(&self.prog.fields[f]));
+            }
+            let _ = writeln!(
+                s,
+                "\n    std::string_view rodzaj() const noexcept override {{ return {}; }}",
+                c_string(&r.display)
+            );
+            let _ = writeln!(
+                s,
+                "    std::span<const int> pola() const noexcept override {{ return numery_pol; }}"
+            );
+            s.push_str("    W &pole(std::size_t miejsce) override {\n        switch (miejsce) {\n");
+            for (k, m) in c.members.iter().enumerate() {
+                if k + 1 < n {
+                    let _ = writeln!(s, "        case {k}: return {m};");
+                } else {
+                    let _ = writeln!(s, "        default: return {m};");
+                }
+            }
+            s.push_str("        }\n    }\n");
+            let _ = writeln!(
+                s,
+                "    std::shared_ptr<Rzecz> kopia() const override {{ return std::make_shared<{cl}>(*this); }}"
+            );
             let ids: Vec<String> = r.fields.iter().map(|f| f.to_string()).collect();
             let _ = writeln!(
                 s,
-                "static const int sw_rod_pola_{i}[] = {{{}}};",
+                "\nprivate:\n    static constexpr std::array<int, {n}> numery_pol{{{}}};\n}};\n",
                 ids.join(", ")
             );
         }
-        let n = p.rods.len();
-        let npol: Vec<String> = p.rods.iter().map(|r| r.fields.len().to_string()).collect();
-        let pola: Vec<String> = (0..n).map(|i| format!("sw_rod_pola_{i}")).collect();
-        let nazwy: Vec<String> = p.rods.iter().map(|r| c_string(&r.display)).collect();
-        let pole_nazwy: Vec<String> = p.fields.iter().map(|f| c_string(f)).collect();
-        let or0 = |v: Vec<String>, zero: &str| {
-            if v.is_empty() {
-                zero.to_string()
-            } else {
-                v.join(", ")
-            }
-        };
-        let _ = writeln!(
-            s,
-            "static const int sw_rod_npol[] = {{{}}};",
-            or0(npol, "0")
-        );
-        let _ = writeln!(
-            s,
-            "static const int *const sw_rod_pola[] = {{{}}};",
-            or0(pola, "0")
-        );
-        let _ = writeln!(
-            s,
-            "static const char *const sw_rod_nazwy[] = {{{}}};",
-            or0(nazwy, "\"\"")
-        );
-        let _ = writeln!(
-            s,
-            "static const char *const sw_pole_nazwy[] = {{{}}};",
-            or0(pole_nazwy, "\"\"")
-        );
         s
     }
 
@@ -207,23 +251,34 @@ impl Gen<'_> {
     fn function(&mut self, out: &mut String, f: &FuncDef) {
         let sig = &self.prog.sigs[f.index];
         let _ = writeln!(out, "/* uczynek „{}” */", comment(&sig.display));
-        let params: Vec<String> = f.params.iter().map(|p| format!("W {p}")).collect();
-        let _ = writeln!(
-            out,
-            "static W {}({}) {{",
-            sig.cname,
-            if params.is_empty() {
-                "void".to_string()
-            } else {
-                params.join(", ")
-            }
-        );
+        let mut body = String::new();
+        self.block(&mut body, &f.body, 1);
+        let params: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| {
+                if uses_name(&body, p) {
+                    format!("W {p}")
+                } else {
+                    format!("[[maybe_unused]] W {p}")
+                }
+            })
+            .collect();
+        let _ = writeln!(out, "W {}({}) {{", sig.cname, params.join(", "));
         for (c, display) in &f.locals {
-            let _ = writeln!(out, "    W {c} = SW_NIC; /* {} */", comment(display));
+            let _ = writeln!(out, "    W {c}; /* {} */", comment(display));
         }
-        self.proby = 0;
-        self.block(out, &f.body, 1);
-        out.push_str("    return SW_NIC;\n}\n\n");
+        out.push_str(&body);
+        let returns = f
+            .body
+            .iter()
+            .rev()
+            .find(|s| !matches!(s, Stmt::Mark(..)))
+            .is_some_and(|s| matches!(s, Stmt::Return(_)));
+        if !returns {
+            out.push_str("    return W{};\n");
+        }
+        out.push_str("}\n\n");
     }
 
     fn block(&mut self, out: &mut String, stmts: &[Stmt], depth: usize) {
@@ -240,12 +295,9 @@ impl Gen<'_> {
             .join(", ")
     }
 
+    /// Lista inicjująca `{a, b, …}` (std::initializer_list).
     fn array(&mut self, items: &[Expr]) -> String {
-        if items.is_empty() {
-            "NULL".to_string()
-        } else {
-            format!("(W[]){{{}}}", self.args(items))
-        }
+        format!("{{{}}}", self.args(items))
     }
 
     fn expr(&mut self, e: &Expr) -> String {
@@ -253,9 +305,9 @@ impl Gen<'_> {
             Expr::Int(n) => format!("sw_liczba({n}LL)"),
             Expr::Float(f) => format!("sw_ulamek({f:?})"),
             Expr::Str(s) => self.lit(s),
-            Expr::Interp(parts) => format!("sw_zlacz({}, {})", parts.len(), self.array(parts)),
-            Expr::Bool(b) => format!("sw_sad({})", *b as i32),
-            Expr::Nic => "SW_NIC".to_string(),
+            Expr::Interp(parts) => format!("sw_zlacz({})", self.array(parts)),
+            Expr::Bool(b) => format!("sw_sad({b})"),
+            Expr::Nic => "W{}".to_string(),
             Expr::Var(c) => c.clone(),
             Expr::Bin(op, a, b, l) => {
                 let f = match op {
@@ -292,28 +344,33 @@ impl Gen<'_> {
                 };
                 format!("{f}({}, {l})", self.expr(a))
             }
-            Expr::Not(a, l) => format!("sw_sad(!sw_prawdziwe({}, {l}))", self.expr(a)),
-            Expr::And(a, b, l) => {
+            Expr::Not(a, _) => format!("sw_sad(!sw_prawdziwe({}))", self.expr(a)),
+            Expr::And(a, b, _) => {
                 let (a, b) = (self.expr(a), self.expr(b));
-                format!("sw_sad(sw_prawdziwe({a}, {l}) && sw_prawdziwe({b}, {l}))")
+                format!("sw_sad(sw_prawdziwe({a}) && sw_prawdziwe({b}))")
             }
-            Expr::Or(a, b, l) => {
+            Expr::Or(a, b, _) => {
                 let (a, b) = (self.expr(a), self.expr(b));
-                format!("sw_sad(sw_prawdziwe({a}, {l}) || sw_prawdziwe({b}, {l}))")
+                format!("sw_sad(sw_prawdziwe({a}) || sw_prawdziwe({b}))")
             }
             Expr::Call(i, args) => format!("{}({})", self.prog.sigs[*i].cname, self.args(args)),
             Expr::Builtin(f, args, l) if args.is_empty() => format!("{f}({l})"),
             Expr::Builtin(f, args, l) => format!("{f}({}, {l})", self.args(args)),
-            Expr::IsType(a, code, l) => format!("sw_jest_typu({}, {code}, {l})", self.expr(a)),
+            Expr::IsType(a, code, _) if *code >= 100 => {
+                let a = self.expr(a);
+                let cl = &self.rody[(*code - 100) as usize].class;
+                format!("sw_jest_rodu<{cl}>({a})")
+            }
+            Expr::IsType(a, code, _) => format!("sw_jest_typu({}, {code})", self.expr(a)),
             Expr::Dict(pairs, l) => {
                 if pairs.is_empty() {
                     "sw_spis_nowy()".to_string()
                 } else {
-                    let flat: Vec<Expr> = pairs
+                    let pary: Vec<String> = pairs
                         .iter()
-                        .flat_map(|(k, v)| [k.clone(), v.clone()])
+                        .map(|(k, v)| format!("{{{}, {}}}", self.expr(k), self.expr(v)))
                         .collect();
-                    format!("sw_spis_z({}, {}, {l})", pairs.len(), self.array(&flat))
+                    format!("sw_spis_z({{{}}}, {l})", pary.join(", "))
                 }
             }
             Expr::Comp {
@@ -333,7 +390,7 @@ impl Gen<'_> {
                 if items.is_empty() {
                     "sw_regestr_nowy()".to_string()
                 } else {
-                    format!("sw_regestr_z({}, {})", items.len(), self.array(items))
+                    format!("sw_regestr_z({})", self.array(items))
                 }
             }
             Expr::Fill(n, x, l) => {
@@ -341,23 +398,17 @@ impl Gen<'_> {
                 let n = self.expr(n);
                 let x = self.expr(x);
                 format!(
-                    "({{ W {r} = sw_regestr_nowy(); long long {cnt} = sw_calk({n}, {l}); \
-                     for (long long {k} = 0; {k} < {cnt}; {k}++) sw_wloz({r}, {x}); {r}; }})"
+                    "[&] {{ W {r} = sw_regestr_nowy(); long long {cnt} = sw_calk({n}, {l}); \
+                     for (long long {k} = 0; {k} < {cnt}; {k}++) sw_wloz({r}, {x}); return {r}; }}()"
                 )
             }
             Expr::New(rod, fields, l) => {
-                if fields.is_empty() {
-                    format!("sw_rod_nowy({rod}, 0, NULL, NULL, {l})")
-                } else {
-                    let ids: Vec<String> = fields.iter().map(|(f, _)| f.to_string()).collect();
-                    let vals: Vec<Expr> = fields.iter().map(|(_, e)| e.clone()).collect();
-                    format!(
-                        "sw_rod_nowy({rod}, {}, (int[]){{{}}}, {}, {l})",
-                        fields.len(),
-                        ids.join(", "),
-                        self.array(&vals)
-                    )
-                }
+                let pary: Vec<String> = fields
+                    .iter()
+                    .map(|(f, e)| format!("{{{f}, {}}}", self.expr(e)))
+                    .collect();
+                let cl = &self.rody[*rod].class;
+                format!("sw_nowy<{cl}>({{{}}}, {l})", pary.join(", "))
             }
         }
     }
@@ -401,12 +452,12 @@ impl Gen<'_> {
         let item = map.map_or_else(|| var.to_string(), |m| self.expr(m));
         let put = match filter {
             Some(f) => format!(
-                "if (sw_prawdziwe({}, {l})) sw_wloz({r}, {item});",
+                "if (sw_prawdziwe({})) sw_wloz({r}, {item});",
                 self.expr(f)
             ),
             None => format!("sw_wloz({r}, {item});"),
         };
-        format!("({{ W {r} = sw_regestr_nowy(); {head} {put} }} {r}; }})")
+        format!("[&] {{ W {r} = sw_regestr_nowy(); {head} {put} }} return {r}; }}()")
     }
 
     /// Zdanie z pisma w komentarzu nad jego przekładem.
@@ -429,21 +480,6 @@ impl Gen<'_> {
         }
     }
 
-    /// Ile prób zdjąć przy wyjściu z pętli przez «Przerwij» albo «Dalej».
-    fn unwind_loop(&self) -> String {
-        let k = self.proby - self.petle.last().copied().unwrap_or(0);
-        if k > 0 {
-            format!("sw_proby_n -= {k}; ")
-        } else {
-            String::new()
-        }
-    }
-
-    fn loop_body(&mut self, out: &mut String, body: &[Stmt], d: usize) {
-        self.petle.push(self.proby);
-        self.block(out, body, d);
-        self.petle.pop();
-    }
 
     fn place(&mut self, p: &Place) -> PlaceCode {
         match p {
@@ -500,8 +536,8 @@ impl Gen<'_> {
                     line(
                         out,
                         &format!(
-                            "{{ {} W {tv} = {v}; {} }}",
-                            pc.prelude.join(" "),
+                            "{{ {}W {tv} = {v}; {} }}",
+                            pc.prelude.iter().map(|p| format!("{p} ")).collect::<String>(),
                             pc.set.replace("@@", &tv)
                         ),
                     );
@@ -528,30 +564,27 @@ impl Gen<'_> {
                 line(
                     out,
                     &format!(
-                        "{{ {} W {tv} = {v}; {} }}",
-                        pc.prelude.join(" "),
+                        "{{ {}W {tv} = {v}; {} }}",
+                        pc.prelude.iter().map(|p| format!("{p} ")).collect::<String>(),
                         pc.set.replace("@@", &newv)
                     ),
                 );
             }
             Stmt::Print(args, nl) => {
                 let arr = self.array(args);
-                line(
-                    out,
-                    &format!("sw_obwiesc({}, {arr}, {});", args.len(), *nl as i32),
-                );
+                line(out, &format!("sw_obwiesc({arr}, {nl});"));
             }
             Stmt::ReadLine(p, prompt) => {
                 let pr = prompt
                     .as_ref()
-                    .map_or("SW_NIC".to_string(), |e| self.expr(e));
+                    .map_or("W{}".to_string(), |e| self.expr(e));
                 let pc = self.place(p);
                 let tv = self.fresh();
                 line(
                     out,
                     &format!(
-                        "{{ {} W {tv} = sw_zapytaj({pr}); {} }}",
-                        pc.prelude.join(" "),
+                        "{{ {}W {tv} = sw_zapytaj({pr}); {} }}",
+                        pc.prelude.iter().map(|p| format!("{p} ")).collect::<String>(),
                         pc.set.replace("@@", &tv)
                     ),
                 );
@@ -562,17 +595,17 @@ impl Gen<'_> {
                 line(
                     out,
                     &format!(
-                        "{{ {} W {tv} = sw_wczytaj(); {} }}",
-                        pc.prelude.join(" "),
+                        "{{ {}W {tv} = sw_wczytaj(); {} }}",
+                        pc.prelude.iter().map(|p| format!("{p} ")).collect::<String>(),
                         pc.set.replace("@@", &tv)
                     ),
                 );
             }
-            Stmt::If(arms, els, l) => {
+            Stmt::If(arms, els, _) => {
                 for (i, (cond, body)) in arms.iter().enumerate() {
                     let c = self.expr(cond);
                     let kw = if i == 0 { "if" } else { "} else if" };
-                    line(out, &format!("{kw} (sw_prawdziwe({c}, {l})) {{"));
+                    line(out, &format!("{kw} (sw_prawdziwe({c})) {{"));
                     self.block(out, body, d + 1);
                 }
                 if let Some(body) = els {
@@ -581,15 +614,15 @@ impl Gen<'_> {
                 }
                 line(out, "}");
             }
-            Stmt::While(cond, body, l) => {
+            Stmt::While(cond, body, _) => {
                 let c = self.expr(cond);
-                line(out, &format!("while (sw_prawdziwe({c}, {l})) {{"));
-                self.loop_body(out, body, d + 1);
+                line(out, &format!("while (sw_prawdziwe({c})) {{"));
+                self.block(out, body, d + 1);
                 line(out, "}");
             }
             Stmt::Forever(body) => {
                 line(out, "for (;;) {");
-                self.loop_body(out, body, d + 1);
+                self.block(out, body, d + 1);
                 line(out, "}");
             }
             Stmt::ForRange {
@@ -627,7 +660,7 @@ impl Gen<'_> {
                 let ok = self.fresh();
                 line(out, &format!("  {} {{", range_for(&k, &ok, &a, &b, &st)));
                 line(out, &format!("    {var} = sw_liczba({k});"));
-                self.loop_body(out, body, d + 1);
+                self.block(out, body, d + 1);
                 line(out, "} }");
             }
             Stmt::ForEach {
@@ -644,7 +677,7 @@ impl Gen<'_> {
                     &format!("  for (long long {k} = 0; {k} < sw_iter_dl({c}, {l}); {k}++) {{"),
                 );
                 line(out, &format!("    {var} = sw_iter_el({c}, {k}, {l});"));
-                self.loop_body(out, body, d + 1);
+                self.block(out, body, d + 1);
                 line(out, "} }");
             }
             Stmt::Repeat(n, body, l) => {
@@ -655,25 +688,14 @@ impl Gen<'_> {
                     out,
                     &format!("  for (long long {k} = 0; {k} < {cnt}; {k}++) {{"),
                 );
-                self.loop_body(out, body, d + 1);
+                self.block(out, body, d + 1);
                 line(out, "} }");
             }
-            Stmt::Break => line(out, &format!("{}break;", self.unwind_loop())),
-            Stmt::Continue => line(out, &format!("{}continue;", self.unwind_loop())),
+            Stmt::Break => line(out, "break;"),
+            Stmt::Continue => line(out, "continue;"),
             Stmt::Return(v) => {
-                let v = v.as_ref().map_or("SW_NIC".to_string(), |e| self.expr(e));
-                if self.proby > 0 {
-                    let t = self.fresh();
-                    line(
-                        out,
-                        &format!(
-                            "{{ W {t} = {v}; sw_proby_n -= {}; return {t}; }}",
-                            self.proby
-                        ),
-                    );
-                } else {
-                    line(out, &format!("return {v};"));
-                }
+                let v = v.as_ref().map_or("W{}".to_string(), |e| self.expr(e));
+                line(out, &format!("return {v};"));
             }
             Stmt::Try {
                 body,
@@ -681,15 +703,14 @@ impl Gen<'_> {
                 handler,
                 ..
             } => {
-                line(out, "sw_proba_wejdz();");
                 line(out, "try {");
-                self.proby += 1;
                 self.block(out, body, d + 1);
-                self.proby -= 1;
-                line(out, "    sw_proba_wyjdz();");
-                line(out, "} catch (const SwKlatwa &) {");
-                if let Some(v) = catch_var {
-                    line(out, &format!("    {v} = sw_bieda;"));
+                match catch_var {
+                    Some(v) => {
+                        line(out, "} catch (const Klatwa &klatwa) {");
+                        line(out, &format!("    {v} = klatwa.bieda();"));
+                    }
+                    None => line(out, "} catch (const Klatwa &) {"),
                 }
                 if let Some(h) = handler {
                     self.block(out, h, d + 1);
@@ -717,7 +738,7 @@ impl Gen<'_> {
             } => {
                 let c = self.expr(coll);
                 let f = field.map_or(-1, |f| f as i64);
-                line(out, &format!("sw_sortuj({c}, {f}, {}, {l});", *desc as i32));
+                line(out, &format!("sw_sortuj({c}, {f}, {desc}, {l});"));
             }
             Stmt::Remove {
                 coll,
@@ -727,7 +748,7 @@ impl Gen<'_> {
                 let c = self.expr(coll);
                 let i = index
                     .as_ref()
-                    .map_or("SW_NIC".to_string(), |e| self.expr(e));
+                    .map_or("W{}".to_string(), |e| self.expr(e));
                 line(out, &format!("sw_usun({c}, {i}, {l});"));
             }
             Stmt::WriteFile {
@@ -740,7 +761,7 @@ impl Gen<'_> {
                 let p = self.expr(path);
                 line(
                     out,
-                    &format!("sw_zapisz({c}, {p}, {}, {l});", *append as i32),
+                    &format!("sw_zapisz({c}, {p}, {append}, {l});"),
                 );
             }
         }

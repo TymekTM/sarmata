@@ -56,7 +56,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Some("cpp" | "c++" | "c") => {
-            print!("{}", translate_file(src_arg()?, false)?);
+            // Cały C++ (bieg i pismo), a nad każdym zdaniem pisma ono samo w komentarzu.
+            print!("{}", translate_file(src_arg()?, true)?);
             Ok(ExitCode::SUCCESS)
         }
         Some("przekład" | "przeklad" | "przekłád") => {
@@ -208,7 +209,7 @@ fn cc(c: &str, out: &Path, opt: &str) -> Result<(), String> {
     std::fs::write(&cfile, c).map_err(|e| format!("Nie vdáło ſię zápiſáć brudnopiſu: {e}"))?;
     let cc = znajdz_kowala();
     let result = Command::new(&cc)
-        .args(["-std=gnu++17", opt, "-w", "-o"])
+        .args(["-std=c++20", opt, "-w", "-o"])
         .arg(out)
         .arg(&cfile)
         .arg("-lm")

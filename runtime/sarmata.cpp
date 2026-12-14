@@ -1,33 +1,48 @@
 /*
- * Bieg Sarmaty — wklejany przez skrybę na początek każdego programu.
+ * Bieg Sarmaty — wklejany przez skrybę na początek każdego programu. Czysty C++20.
  *
- * Wartości są dynamiczne (W), pamięci się nie zwalnia,
- * albowiem szlachta ziemi raz zdobytej nie oddaje.
+ * Wartość programu (W) zna swój rodzaj dopiero w biegu. Liczby, ułamki i sądy mieszka
+ * w niej samej; pisma, regestry, spisy i rody dziedziczą po abstrakcyjnej Rzeczy, nadpisują
+ * jej uczynki wirtualne i żyją pod sprytnym wskaźnikiem (std::shared_ptr), który sam oddaje
+ * pamięć. Pliki i katalogi trzymają strażnicy RAII, grzechy biegu lecą jako wyjątki
+ * (Klatwa → Grzech | KlatwaRzucona): łapie je «Spróbuj» (try) albo, na samym końcu, main.
  */
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdarg.h>
-#include <math.h>
-#include <time.h>
-#include <unistd.h>
-#include <errno.h>
-#include <limits.h>
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <climits>
+#include <cmath>
+#include <concepts>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <exception>
+#include <functional>
+#include <initializer_list>
+#include <iterator>
+#include <memory>
+#include <new>
+#include <optional>
+#include <random>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
 #include <dirent.h>
 #include <sys/stat.h>
-
-/* Tryb wymazywania ekranu: 0 = wyjście do pliku albo rury (nie ma czego),
-   1 = kody ANSI, 2 = stara konsola Windows (zmielić pustymi wierszami). */
-static int sw_ekran;
+#include <unistd.h>
 
 /* ─────────── Windows (MinGW) — braki POSIX-u ─────────── */
 #if defined(_WIN32)
 #include <direct.h>
-#include <io.h>
 #include <fcntl.h>
+#include <io.h>
 
 extern "C" {
 __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned int);
@@ -36,478 +51,634 @@ __declspec(dllimport) void *__stdcall GetStdHandle(unsigned long);
 __declspec(dllimport) int __stdcall GetConsoleMode(void *, unsigned long *);
 __declspec(dllimport) int __stdcall SetConsoleMode(void *, unsigned long);
 }
-/* Konsola po ludzku: UTF-8 á końce wierſzów po iednym «\n», iáko na Linuxie. */
-static void sw_konsola_utf8(void) {
-    _setmode(_fileno(stdout), _O_BINARY);
-    _setmode(_fileno(stderr), _O_BINARY);
-    SetConsoleOutputCP(65001);
-    SetConsoleCP(65001);
-    /* Kody ANSI (0xFFFFFFF5 to STD_OUTPUT_HANDLE): bez tego conhost wydrukowałby
-       «←[2J» zamiast wymazać. Stare konstytucje — puste wiersze, widać wędrowców. */
-    void *uchwyt = GetStdHandle(0xFFFFFFF5ul);
-    unsigned long tryb = 0;
-    if (uchwyt && GetConsoleMode(uchwyt, &tryb)) {
-        sw_ekran = SetConsoleMode(uchwyt, tryb | 0x0004) ? 1 : 2;
-    }
-}
-
 #define mkdir(path, mode) _mkdir(path)
-
-/* vasprintf: rozmiar mierzy _vscprintf, potem zwykły vsnprintf. */
-static int sw_vasprintf(char **out, const char *fmt, va_list ap) {
-    int n = _vscprintf(fmt, ap);
-    if (n < 0) { *out = NULL; return -1; }
-    *out = (char *)malloc((size_t)n + 1);
-    if (!*out) return -1;
-    return vsnprintf(*out, (size_t)n + 1, fmt, ap);
-}
-#define vasprintf sw_vasprintf
-
-/* memmem: igła w stogu siana. */
-static void *sw_memmem(const void *h, size_t hl, const void *n, size_t nl) {
-    const char *p = (const char *)h, *q = (const char *)n;
-    if (nl == 0) return (void *)p;
-    if (nl > hl) return NULL;
-    for (size_t i = 0; i + nl <= hl; i++)
-        if (p[i] == q[0] && memcmp(p + i, q, nl) == 0) return (void *)(p + i);
-    return NULL;
-}
-#define memmem sw_memmem
-
-/* getline: wiersz z pliku, razem z końcem, powiększając bufor. */
-static ssize_t sw_getline(char **l, size_t *cap, FILE *f) {
-    size_t n = 0;
-    int c;
-    if (*l == NULL) {
-        *cap = 128;
-        *l = (char *)malloc(*cap);
-        if (!*l) return -1;
-    }
-    for (;;) {
-        c = fgetc(f);
-        if (c == EOF) { if (n == 0) return -1; break; }
-        if (n + 2 > *cap) {
-            *cap *= 2;
-            char *t = (char *)realloc(*l, *cap);
-            if (!t) return -1;
-            *l = t;
-        }
-        (*l)[n++] = (char)c;
-        if (c == '\n') break;
-    }
-    (*l)[n] = 0;
-    return (ssize_t)n;
-}
-#define getline sw_getline
-
-/* random i srandom: xorshift, glibc nie ma tu sobie równych. */
-static unsigned long long sw_rnd = 88172645463325252ULL;
-static long sw_random(void) {
-    sw_rnd ^= sw_rnd << 13;
-    sw_rnd ^= sw_rnd >> 7;
-    sw_rnd ^= sw_rnd << 17;
-    return (long)(sw_rnd & 0x7FFFFFFF);
-}
-static void sw_srandom(unsigned s) {
-    sw_rnd = (unsigned long long)s * 2685821657736338717ULL + 1;
-}
-#define random sw_random
-#define srandom sw_srandom
 #endif
 
-typedef enum { T_NIC = 0, T_LICZBA, T_ULAMEK, T_SAD, T_PISMO, T_REGESTR, T_ROD, T_SPIS } Typ;
+namespace sarmata {
 
-typedef struct Pismo { size_t len; size_t zn; char d[]; } Pismo;
-typedef struct Regestr Regestr;
-typedef struct Rod Rod;
-typedef struct Spis Spis;
-typedef struct W {
-    Typ t;
-    union { long long i; double f; int b; Pismo *s; Regestr *r; Rod *o; Spis *p; } u;
-} W;
-struct Regestr { size_t len, cap; W *el; };
-struct Rod { int rod; W *pola; };
-/* Spis: klucze w porządku wkładania, obok tablica skrótów (numery kluczy, -1 = wolne miejsce). */
-struct Spis { size_t len, cap, nidx; W *klucze, *wart; long long *idx; };
+enum class Typ : unsigned char { Nic, Liczba, Ulamek, Sad, Pismo, Regestr, Rod, Spis };
 
-#define SW_NIC (W{})
+class Rzecz;
+class Pismo;
+class Regestr;
+class Spis;
+class Rod;
+
+/* ─────────── wartość ─────────── */
+
+/* Wartość programu: nic, liczba, ułamek, sąd (prawda albo fałsz) albo Rzecz pod wskaźnikiem.
+ * Kopia W dzieli Rzecz z oryginałem — tak jak w programie dwa miana mogą znaczyć jeden regestr. */
+class W {
+public:
+    W() noexcept : i_(0) {}
+    explicit W(std::shared_ptr<Rzecz> r) noexcept;
+
+    static W liczba(long long i) noexcept {
+        W w;
+        w.t_ = Typ::Liczba;
+        w.i_ = i;
+        return w;
+    }
+    static W ulamek(double f) noexcept {
+        W w;
+        w.t_ = Typ::Ulamek;
+        w.f_ = f;
+        return w;
+    }
+    static W sad(bool b) noexcept {
+        W w;
+        w.t_ = Typ::Sad;
+        w.b_ = b;
+        return w;
+    }
+
+    Typ typ() const noexcept { return t_; }
+    long long i() const noexcept { return i_; }
+    double f() const noexcept { return f_; }
+    bool b() const noexcept { return b_; }
+    bool liczbowa() const noexcept { return t_ == Typ::Liczba || t_ == Typ::Ulamek; }
+    double d() const noexcept { return t_ == Typ::Liczba ? static_cast<double>(i_) : f_; }
+
+    Rzecz *rzecz() const noexcept { return r_.get(); }
+    Pismo &pismo() const noexcept;
+    Regestr &regestr() const noexcept;
+    Spis &spis() const noexcept;
+    Rod &rod() const noexcept;
+
+private:
+    Typ t_ = Typ::Nic;
+    union {
+        long long i_;
+        double f_;
+        bool b_;
+    };
+    std::shared_ptr<Rzecz> r_;
+};
 
 /*@@TABLICE@@*/
 
-/* ─────────── grzechy i próby ─────────── */
+/* ─────────── składanie kazań ─────────── */
 
-/* Każde «Spróbuj» to blok try; sw_proby_n liczy, ile ich jest otwartych. Grzech albo
- * klątwa pod próbą nie zabija programu, lecz rzuca SwKlatwa do najbliższej biady
- * (catch), z obwieszczeniem w sw_bieda. Bez żadnej próby grzech kończy program. */
-struct SwKlatwa {};
-static int sw_proby_n;
-static W sw_bieda;
+namespace detail {
+inline void dopisz(std::string &out, std::string_view s) { out += s; }
+template <std::integral I>
+    requires(!std::same_as<I, bool> && !std::same_as<I, char>)
+void dopisz(std::string &out, I n) {
+    out += std::to_string(n);
+}
+} // namespace detail
 
-static W sw_pismo_n(const char *s, size_t n);
-
-static void sw_grzech(int wiersz, const char *fmt, ...) {
-    if (sw_proby_n > 0) {
-        va_list ap;
-        va_start(ap, fmt);
-        char *t = NULL;
-        int n = vasprintf(&t, fmt, ap);
-        va_end(ap);
-        sw_bieda = n > 0 ? sw_pismo_n(t, (size_t)n) : sw_pismo_n("", 0);
-        free(t);
-        sw_proby_n--;
-        throw SwKlatwa{};
-    }
-    fflush(stdout);
-    int kolor = isatty(2);
-    if (wiersz >= SW_WIERSZE_PISMA)
-        fprintf(stderr, "%sGrzech śmiertelny w „%s”, wierſzu %d:%s ", kolor ? "\x1b[1;31m" : "",
-                sw_pisma[wiersz / SW_WIERSZE_PISMA], wiersz % SW_WIERSZE_PISMA,
-                kolor ? "\x1b[0m" : "");
-    else
-        fprintf(stderr, "%sGrzech śmiertelny w wierſzu %d:%s ", kolor ? "\x1b[1;31m" : "", wiersz,
-                kolor ? "\x1b[0m" : "");
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
-    fputc('\n', stderr);
-    exit(1);
+/* Kazanie z wzoru: każde «{}» zastępuje kolejna rzecz (szablon o zmiennej liczbie rzeczy). */
+template <class... A> std::string sklad(std::string_view wzor, const A &...a) {
+    std::string out;
+    std::size_t i = 0;
+    [[maybe_unused]] auto wstaw = [&](const auto &x) {
+        std::size_t k = wzor.find("{}", i);
+        out.append(wzor.substr(i, k - i));
+        detail::dopisz(out, x);
+        i = k + 2;
+    };
+    (wstaw(a), ...);
+    out.append(wzor.substr(i));
+    return out;
 }
 
-static void *sw_alloc(size_t n) {
-    void *p = malloc(n ? n : 1);
-    if (!p) {
-        fputs("Pamięci zábrákło — ſkárbiec Rzeczypoſpolitey pusty.\n", stderr);
-        exit(1);
+/* ─────────── rzeczy ─────────── */
+
+inline void sw_fmt(std::string &out, const W &a, bool zagniezdzone, int glebia);
+
+/* Rzecz abstrakcyjna: wszystko, co żyje pod wskaźnikiem. Każdy rodzaj nadpisuje jej uczynki. */
+class Rzecz {
+public:
+    virtual ~Rzecz() = default;
+    virtual Typ typ() const noexcept = 0;
+    virtual std::string_view rodzaj() const noexcept = 0;
+    virtual bool prawdziwa() const noexcept = 0;
+    /* Długość, jeśli rzecz ją ma (ród jej nie ma). */
+    virtual std::optional<std::size_t> dlugosc() const noexcept = 0;
+    virtual void wypisz(std::string &out, bool zagniezdzone, int glebia) const = 0;
+    virtual std::shared_ptr<Rzecz> kopia() const = 0;
+
+protected:
+    Rzecz() = default;
+    Rzecz(const Rzecz &) = default;
+    Rzecz &operator=(const Rzecz &) = default;
+};
+
+inline W::W(std::shared_ptr<Rzecz> r) noexcept : t_(r->typ()), i_(0), r_(std::move(r)) {}
+
+/* Iterator po znakach pisma w UTF-8: znak to bajt z doczepionymi bajtami kontynuacji, więc i
+ * zabłąkany bajt kontynuacji na samym początku (z pliku w złym kodowaniu) liczy się za znak. */
+class ZnakIterator {
+public:
+    using iterator_category = std::forward_iterator_tag;
+    using value_type = std::string_view;
+    using difference_type = std::ptrdiff_t;
+    using pointer = void;
+    using reference = std::string_view;
+
+    ZnakIterator() = default;
+    ZnakIterator(std::string_view s, std::size_t i) noexcept : s_(s), i_(i) {}
+
+    std::string_view operator*() const noexcept { return s_.substr(i_, nastepny() - i_); }
+    ZnakIterator &operator++() noexcept {
+        i_ = nastepny();
+        return *this;
     }
-    return p;
+    ZnakIterator operator++(int) noexcept {
+        ZnakIterator t = *this;
+        ++*this;
+        return t;
+    }
+    bool operator==(const ZnakIterator &o) const noexcept { return i_ == o.i_; }
+    /* Bajt, od którego zaczyna się bieżący znak. */
+    std::size_t bajt() const noexcept { return i_; }
+
+private:
+    std::size_t nastepny() const noexcept {
+        std::size_t j = i_ + 1;
+        while (j < s_.size() && (static_cast<unsigned char>(s_[j]) & 0xC0) == 0x80) ++j;
+        return j;
+    }
+    std::string_view s_;
+    std::size_t i_ = 0;
+};
+static_assert(std::forward_iterator<ZnakIterator>);
+
+class Pismo final : public Rzecz {
+public:
+    explicit Pismo(std::string d) : d_(std::move(d)), zn_(static_cast<std::size_t>(std::distance(begin(), end()))) {}
+
+    const std::string &tresc() const noexcept { return d_; }
+    std::size_t znakow() const noexcept { return zn_; }
+    ZnakIterator begin() const noexcept { return {d_, 0}; }
+    ZnakIterator end() const noexcept { return {d_, d_.size()}; }
+    /* Znak numer k (od zera); k mniejsze od liczby znaków. Pismo trzyma zakładkę w miejscu,
+     * gdzie czytano ostatnio, więc «Dla każdego znaku» idzie po piśmie raz, a nie od początku
+     * przy każdym znaku (n kroków zamiast n²/2). */
+    std::string_view znak(std::size_t k) const {
+        if (k < zakladka_.numer) zakladka_ = {};
+        auto it = std::next(ZnakIterator(d_, zakladka_.bajt), static_cast<std::ptrdiff_t>(k - zakladka_.numer));
+        zakladka_ = {k, it.bajt()};
+        return *it;
+    }
+
+    Typ typ() const noexcept override { return Typ::Pismo; }
+    std::string_view rodzaj() const noexcept override { return "piſmo"; }
+    bool prawdziwa() const noexcept override { return !d_.empty(); }
+    std::optional<std::size_t> dlugosc() const noexcept override { return zn_; }
+    void wypisz(std::string &out, bool zagniezdzone, int) const override {
+        if (zagniezdzone) out += "„";
+        out += d_;
+        if (zagniezdzone) out += "”";
+    }
+    std::shared_ptr<Rzecz> kopia() const override { return std::make_shared<Pismo>(*this); }
+
+private:
+    struct Zakladka {
+        std::size_t numer = 0, bajt = 0;
+    };
+    const std::string d_;
+    const std::size_t zn_;
+    mutable Zakladka zakladka_;
+};
+
+class Regestr final : public Rzecz {
+public:
+    Regestr() = default;
+    explicit Regestr(std::vector<W> el) : el_(std::move(el)) {}
+
+    std::vector<W> &elementy() noexcept { return el_; }
+    const std::vector<W> &elementy() const noexcept { return el_; }
+
+    Typ typ() const noexcept override { return Typ::Regestr; }
+    std::string_view rodzaj() const noexcept override { return "regeſtr"; }
+    bool prawdziwa() const noexcept override { return !el_.empty(); }
+    std::optional<std::size_t> dlugosc() const noexcept override { return el_.size(); }
+    void wypisz(std::string &out, bool, int glebia) const override {
+        out += "[";
+        for (std::size_t i = 0; i < el_.size(); i++) {
+            if (i) out += "; ";
+            sw_fmt(out, el_[i], true, glebia + 1);
+        }
+        out += "]";
+    }
+    std::shared_ptr<Rzecz> kopia() const override { return std::make_shared<Regestr>(*this); }
+
+private:
+    std::vector<W> el_;
+};
+
+/* Spis: klucze i wartości w porządku wkładania, obok indeks skrótów (unordered_map) do szukania. */
+class Spis final : public Rzecz {
+public:
+    /* Numer klucza; klucz już oczyszczony przez sw_klucz albo dowolna rzecz (wtedy pewnie brak). */
+    std::optional<std::size_t> szukaj(W k) const {
+        if (k.typ() == Typ::Ulamek && k.f() == std::floor(k.f()) && std::fabs(k.f()) < 9e18)
+            k = W::liczba(static_cast<long long>(k.f()));
+        if (k.typ() != Typ::Liczba && k.typ() != Typ::Pismo && k.typ() != Typ::Sad) return std::nullopt;
+        auto it = indeks_.find(k);
+        if (it == indeks_.end()) return std::nullopt;
+        return it->second;
+    }
+    void wloz(const W &k, const W &v) {
+        if (auto j = szukaj(k)) {
+            wart_[*j] = v;
+            return;
+        }
+        klucze_.push_back(k);
+        wart_.push_back(v);
+        indeks_.emplace(k, klucze_.size() - 1);
+    }
+    void wyrzuc(const W &k) {
+        auto j = szukaj(k);
+        if (!j) return;
+        klucze_.erase(klucze_.begin() + static_cast<std::ptrdiff_t>(*j));
+        wart_.erase(wart_.begin() + static_cast<std::ptrdiff_t>(*j));
+        indeks_.clear();
+        for (std::size_t i = 0; i < klucze_.size(); i++) indeks_.emplace(klucze_[i], i);
+    }
+    const std::vector<W> &klucze() const noexcept { return klucze_; }
+    const std::vector<W> &wartosci() const noexcept { return wart_; }
+    std::vector<W> &wartosci() noexcept { return wart_; }
+
+    Typ typ() const noexcept override { return Typ::Spis; }
+    std::string_view rodzaj() const noexcept override { return "ſpis"; }
+    bool prawdziwa() const noexcept override { return !klucze_.empty(); }
+    std::optional<std::size_t> dlugosc() const noexcept override { return klucze_.size(); }
+    void wypisz(std::string &out, bool, int glebia) const override {
+        out += "{";
+        for (std::size_t i = 0; i < klucze_.size(); i++) {
+            if (i) out += "; ";
+            sw_fmt(out, klucze_[i], true, glebia + 1);
+            out += ": ";
+            sw_fmt(out, wart_[i], true, glebia + 1);
+        }
+        out += "}";
+    }
+    std::shared_ptr<Rzecz> kopia() const override { return std::make_shared<Spis>(*this); }
+
+private:
+    /* Skrót i równość kluczy (liczba, pismo, prawda albo fałsz) dla unordered_map. */
+    struct Skrot {
+        std::size_t operator()(const W &k) const noexcept {
+            unsigned long long h;
+            switch (k.typ()) {
+            case Typ::Liczba:
+                h = static_cast<unsigned long long>(k.i());
+                h ^= h >> 33;
+                h *= 0xff51afd7ed558ccdULL;
+                return static_cast<std::size_t>(h ^ (h >> 33));
+            case Typ::Sad: return k.b() ? 0x9e3779b97f4a7c15ULL : 0x7f4a7c159e3779b9ULL;
+            case Typ::Pismo: return std::hash<std::string>{}(k.pismo().tresc());
+            default: return 0;
+            }
+        }
+    };
+    struct Rowne {
+        bool operator()(const W &a, const W &b) const noexcept;
+    };
+
+    std::vector<W> klucze_, wart_;
+    std::unordered_map<W, std::size_t, Skrot, Rowne> indeks_;
+};
+
+/* Ród: abstrakcyjny przodek rodów Waszmości. Skryba wydaje dla każdego rodu klasę pochodną
+ * z polami po imieniu, a ta nadpisuje miano, spis pól, dostęp do pola i kopię. */
+class Rod : public Rzecz {
+public:
+    /* Numery pól (w tablicy sw_pole_nazwy) w porządku, w jakim ród je wylicza. */
+    virtual std::span<const int> pola() const noexcept = 0;
+    virtual W &pole(std::size_t miejsce) = 0;
+    const W &pole(std::size_t miejsce) const { return const_cast<Rod *>(this)->pole(miejsce); }
+
+    std::optional<std::size_t> miejsce(int pole) const noexcept {
+        auto p = pola();
+        auto it = std::ranges::find(p, pole);
+        if (it == p.end()) return std::nullopt;
+        return static_cast<std::size_t>(it - p.begin());
+    }
+
+    Typ typ() const noexcept final { return Typ::Rod; }
+    bool prawdziwa() const noexcept final { return true; }
+    std::optional<std::size_t> dlugosc() const noexcept final { return std::nullopt; }
+    void wypisz(std::string &out, bool, int glebia) const final {
+        out += rodzaj();
+        out += " { ";
+        auto p = pola();
+        for (std::size_t k = 0; k < p.size(); k++) {
+            if (k) out += "; ";
+            out += sw_pole_nazwy[p[k]];
+            out += ": ";
+            sw_fmt(out, pole(k), true, glebia + 1);
+        }
+        out += " }";
+    }
+};
+
+inline Pismo &W::pismo() const noexcept { return static_cast<Pismo &>(*r_); }
+inline Regestr &W::regestr() const noexcept { return static_cast<Regestr &>(*r_); }
+inline Spis &W::spis() const noexcept { return static_cast<Spis &>(*r_); }
+inline Rod &W::rod() const noexcept { return static_cast<Rod &>(*r_); }
+
+inline bool Spis::Rowne::operator()(const W &a, const W &b) const noexcept {
+    if (a.typ() != b.typ()) return false;
+    switch (a.typ()) {
+    case Typ::Liczba: return a.i() == b.i();
+    case Typ::Sad: return a.b() == b.b();
+    case Typ::Pismo: return a.pismo().tresc() == b.pismo().tresc();
+    default: return false;
+    }
 }
 
-static void *sw_realloc(void *p, size_t n) {
-    p = realloc(p, n ? n : 1);
-    if (!p) {
-        fputs("Pamięci zábrákło — ſkárbiec Rzeczypoſpolitey pusty.\n", stderr);
-        exit(1);
+/* ─────────── bieg: jedyny w programie (singleton) ─────────── */
+
+class Bieg {
+public:
+    static Bieg &instancja() {
+        static Bieg bieg;
+        return bieg;
     }
-    return p;
+    Bieg(const Bieg &) = delete;
+    Bieg &operator=(const Bieg &) = delete;
+
+    void start(int argc, char **argv) {
+        slowa.assign(argv + (argc > 0 ? 1 : 0), argv + argc);
+        los.seed(static_cast<std::uint64_t>(std::time(nullptr)) ^ static_cast<std::uint64_t>(getpid()) ^
+                 std::random_device{}());
+    }
+
+    /* Tryb wymazywania ekranu: 0 = wyjście do pliku albo rury (nie ma czego),
+       1 = kody ANSI, 2 = stara konsola Windows (zmielić pustymi wierszami). */
+    int ekran = 0;
+    std::vector<std::string> slowa;
+    std::mt19937_64 los;
+    /* Rzeczy właśnie obwieszczane, od wierzchu w głąb: regestr, co mieści sam siebie, kończy się
+     * „…” zamiast rozrastać się w 2^40 słów, gdy siebie samego ma dwakroć. */
+    std::array<const void *, 48> droga{};
+    /* Pary regestrów (albo spisów) właśnie porównywanych. Para, co wraca w głąb samej siebie,
+     * uchodzi za równą — inaczej regestr zawierający sam siebie porównywałby się bez końca. */
+    std::set<std::pair<const void *, const void *>> porownywane;
+
+private:
+    Bieg() = default;
+};
+
+/* ─────────── klątwy i grzechy (wyjątki) ─────────── */
+
+inline W sw_pismo(std::string s) { return W(std::make_shared<Pismo>(std::move(s))); }
+inline W sw_pismo_n(const char *s, std::size_t n) { return sw_pismo(std::string(s, n)); }
+inline W sw_napis(const W &a);
+
+/* Każda bieda biegu. `bieda()` to rzecz, którą dostaje «A w razie biedy, zwaney …». */
+class Klatwa : public std::exception {
+public:
+    Klatwa(W bieda, int wiersz) : bieda_(std::move(bieda)), wiersz_(wiersz) {}
+    const W &bieda() const noexcept { return bieda_; }
+    int wiersz() const noexcept { return wiersz_; }
+    /* Słowa obwieszczane, gdy nikt klątwy nie zdjął. */
+    virtual std::string kazanie() const = 0;
+    const char *what() const noexcept override { return "klątwa Sarmaty"; }
+
+private:
+    W bieda_;
+    int wiersz_;
+};
+
+/* Grzech biegu: dzielenie przez zero, element poza regestrem, zły rodzaj rzeczy… */
+class Grzech final : public Klatwa {
+public:
+    Grzech(int wiersz, std::string tresc) : Klatwa(sw_pismo(tresc), wiersz), tresc_(std::move(tresc)) {}
+    std::string kazanie() const override { return tresc_; }
+
+private:
+    std::string tresc_;
+};
+
+/* «Rzuć klątwę X» — klątwą może być każda rzecz. */
+class KlatwaRzucona final : public Klatwa {
+public:
+    using Klatwa::Klatwa;
+    std::string kazanie() const override;
+};
+
+template <class... A> [[noreturn]] void sw_grzech(int wiersz, std::string_view wzor, const A &...a) {
+    throw Grzech(wiersz, sklad(wzor, a...));
 }
 
-static void sw_proba_wejdz(void) { sw_proby_n++; }
-
-static void sw_proba_wyjdz(void) { sw_proby_n--; }
+[[noreturn]] inline void sw_rzuc(const W &v, int L) { throw KlatwaRzucona(v, L); }
 
 /* ─────────── wartości proste ─────────── */
 
-static W sw_liczba(long long i) { W w; w.t = T_LICZBA; w.u.i = i; return w; }
-static W sw_ulamek(double f) { W w; w.t = T_ULAMEK; w.u.f = f; return w; }
-static W sw_sad(int b) { W w; w.t = T_SAD; w.u.b = b != 0; return w; }
+inline W sw_liczba(long long i) noexcept { return W::liczba(i); }
+inline W sw_ulamek(double f) noexcept { return W::ulamek(f); }
+inline W sw_sad(bool b) noexcept { return W::sad(b); }
 
-static size_t sw_utf8_zn(const char *s, size_t n) {
-    size_t k = 0;
-    /* Tak jak w sw_off: znak to bajt z doczepionymi bajtami kontynuacji, więc i zabłąkany bajt
-     * kontynuacji na samym początku (z pliku w złym kodowaniu) liczy się za znak. */
-    for (size_t i = 0; i < n; i++)
-        if (i == 0 || ((unsigned char)s[i] & 0xC0) != 0x80) k++;
-    return k;
-}
+inline W sw_regestr_nowy() { return W(std::make_shared<Regestr>()); }
+inline W sw_regestr_z(std::vector<W> el) { return W(std::make_shared<Regestr>(std::move(el))); }
+inline W sw_regestr_z(std::initializer_list<W> el) { return sw_regestr_z(std::vector<W>(el)); }
+inline void sw_wloz(const W &l, const W &v) { l.regestr().elementy().push_back(v); }
 
-static W sw_pismo_n(const char *s, size_t n) {
-    Pismo *p = (Pismo *)sw_alloc(sizeof(Pismo) + n + 1);
-    p->len = n;
-    memcpy(p->d, s, n);
-    p->d[n] = 0;
-    p->zn = sw_utf8_zn(s, n);
-    W w;
-    w.t = T_PISMO;
-    w.u.s = p;
-    return w;
-}
-
-static W sw_regestr_nowy(void) {
-    Regestr *r = (Regestr *)sw_alloc(sizeof *r);
-    r->len = r->cap = 0;
-    r->el = NULL;
-    W w;
-    w.t = T_REGESTR;
-    w.u.r = r;
-    return w;
-}
-
-static void sw_wloz(W l, W v) {
-    Regestr *r = l.u.r;
-    if (r->len == r->cap) {
-        r->cap = r->cap ? r->cap * 2 : 8;
-        r->el = (W *)sw_realloc(r->el, r->cap * sizeof(W));
+inline std::string_view sw_typ(const W &a) noexcept {
+    switch (a.typ()) {
+    case Typ::Nic: return "nicość";
+    case Typ::Liczba: return "liczbá";
+    case Typ::Ulamek: return "vłámek";
+    case Typ::Sad: return "prawdá álbo fałſz";
+    default: return a.rzecz()->rodzaj();
     }
-    r->el[r->len++] = v;
 }
 
-static W sw_regestr_z(int n, W *el) {
-    W w = sw_regestr_nowy();
-    for (int i = 0; i < n; i++) sw_wloz(w, el[i]);
-    return w;
-}
+/* ─────────── obwieszczanie ─────────── */
 
-static int sw_jest_liczba(W a) { return a.t == T_LICZBA || a.t == T_ULAMEK; }
-static double sw_d(W a) { return a.t == T_LICZBA ? (double)a.u.i : a.u.f; }
-
-static const char *sw_typ(W a) {
-    switch (a.t) {
-    case T_NIC: return "nicość";
-    case T_LICZBA: return "liczbá";
-    case T_ULAMEK: return "vłámek";
-    case T_SAD: return "prawdá álbo fałſz";
-    case T_PISMO: return "piſmo";
-    case T_REGESTR: return "regeſtr";
-    case T_ROD: return sw_rod_nazwy[a.u.o->rod];
-    case T_SPIS: return "ſpis";
+inline void sw_fmt_ulamek(std::string &out, double f) {
+    if (std::isnan(f)) {
+        out += "niewiadoma";
+        return;
     }
-    return "?";
-}
-
-/* ─────────── bufor i obwieszczanie ─────────── */
-
-typedef struct { char *d; size_t len, cap; } Buf;
-
-static void buf_put(Buf *b, const char *s, size_t n) {
-    if (b->len + n + 1 > b->cap) {
-        size_t c = b->cap ? b->cap * 2 : 64;
-        while (c < b->len + n + 1) c *= 2;
-        b->d = (char *)sw_realloc(b->d, c);
-        b->cap = c;
+    if (std::isinf(f)) {
+        out += f > 0 ? "nieſkończoność" : "minus nieſkończoność";
+        return;
     }
-    memcpy(b->d + b->len, s, n);
-    b->len += n;
-    b->d[b->len] = 0;
-}
-
-static void buf_str(Buf *b, const char *s) { buf_put(b, s, strlen(s)); }
-
-static void sw_fmt_ulamek(Buf *b, double f) {
-    if (isnan(f)) { buf_str(b, "niewiadoma"); return; }
-    if (isinf(f)) { buf_str(b, f > 0 ? "nieſkończoność" : "minus nieſkończoność"); return; }
-    char t[64];
-    snprintf(t, sizeof t, "%.10g", f);
-    int kropka = 0;
-    for (char *c = t; *c; c++) {
-        if (*c == '.') { *c = ','; kropka = 1; }
-        if (*c == 'e' || *c == 'n' || *c == 'i') kropka = 1;
-    }
-    buf_str(b, t);
-    if (!kropka) buf_str(b, ",0");
-}
-
-static int sw_slot(int rod, int pole);
-
-/* Rzeczy właśnie obwieszczane, od wierzchu w głąb: regestr, co mieści sam siebie, kończy się „…”
- * zamiast rozrastać się w 2^40 słów, gdy siebie samego ma dwakroć. */
-static const void *sw_fmt_droga[48];
-
-static void sw_fmt(Buf *b, W a, int zagniezdzone, int glebia) {
-    if (glebia > 40) { buf_str(b, "…"); return; }
-    const void *p = a.t == T_REGESTR ? (const void *)a.u.r : a.t == T_ROD ? (const void *)a.u.o :
-                    a.t == T_SPIS ? (const void *)a.u.p : NULL;
-    if (p) {
-        for (int i = 0; i < glebia; i++)
-            if (sw_fmt_droga[i] == p) { buf_str(b, "…"); return; }
-        sw_fmt_droga[glebia] = p;
-    }
-    switch (a.t) {
-    case T_NIC: buf_str(b, "nic"); break;
-    case T_LICZBA: {
-        char t[32];
-        snprintf(t, sizeof t, "%lld", a.u.i);
-        buf_str(b, t);
-        break;
-    }
-    case T_ULAMEK: sw_fmt_ulamek(b, a.u.f); break;
-    case T_SAD: buf_str(b, a.u.b ? "prawda" : "fałsz"); break;
-    case T_PISMO:
-        if (zagniezdzone) buf_str(b, "„");
-        buf_put(b, a.u.s->d, a.u.s->len);
-        if (zagniezdzone) buf_str(b, "”");
-        break;
-    case T_REGESTR:
-        buf_str(b, "[");
-        for (size_t i = 0; i < a.u.r->len; i++) {
-            if (i) buf_str(b, "; ");
-            sw_fmt(b, a.u.r->el[i], 1, glebia + 1);
+    std::array<char, 64> t{};
+    std::snprintf(t.data(), t.size(), "%.10g", f);
+    bool kropka = false;
+    for (char *c = t.data(); *c; c++) {
+        if (*c == '.') {
+            *c = ',';
+            kropka = true;
         }
-        buf_str(b, "]");
-        break;
-    case T_ROD: {
-        Rod *o = a.u.o;
-        buf_str(b, sw_rod_nazwy[o->rod]);
-        buf_str(b, " { ");
-        for (int k = 0; k < sw_rod_npol[o->rod]; k++) {
-            if (k) buf_str(b, "; ");
-            buf_str(b, sw_pole_nazwy[sw_rod_pola[o->rod][k]]);
-            buf_str(b, ": ");
-            sw_fmt(b, o->pola[k], 1, glebia + 1);
+        if (*c == 'e' || *c == 'n' || *c == 'i') kropka = true;
+    }
+    out += t.data();
+    if (!kropka) out += ",0";
+}
+
+inline void sw_fmt(std::string &out, const W &a, bool zagniezdzone, int glebia) {
+    if (glebia > 40) {
+        out += "…";
+        return;
+    }
+    if (const void *p = a.rzecz(); p && a.typ() != Typ::Pismo) {
+        auto &droga = Bieg::instancja().droga;
+        auto przodkowie = std::span(droga).first(static_cast<std::size_t>(glebia));
+        if (std::ranges::find(przodkowie, p) != przodkowie.end()) {
+            out += "…";
+            return;
         }
-        buf_str(b, " }");
-        break;
+        droga[static_cast<std::size_t>(glebia)] = p;
     }
-    case T_SPIS:
-        buf_str(b, "{");
-        for (size_t i = 0; i < a.u.p->len; i++) {
-            if (i) buf_str(b, "; ");
-            sw_fmt(b, a.u.p->klucze[i], 1, glebia + 1);
-            buf_str(b, ": ");
-            sw_fmt(b, a.u.p->wart[i], 1, glebia + 1);
-        }
-        buf_str(b, "}");
-        break;
+    switch (a.typ()) {
+    case Typ::Nic: out += "nic"; break;
+    case Typ::Liczba: out += std::to_string(a.i()); break;
+    case Typ::Ulamek: sw_fmt_ulamek(out, a.f()); break;
+    case Typ::Sad: out += a.b() ? "prawda" : "fałsz"; break;
+    default: a.rzecz()->wypisz(out, zagniezdzone, glebia); break;
     }
 }
 
-static W sw_napis(W a) {
-    if (a.t == T_PISMO) return a;
-    Buf b = {0};
-    sw_fmt(&b, a, 0, 0);
-    W w = sw_pismo_n(b.d ? b.d : "", b.len);
-    free(b.d);
-    return w;
+inline W sw_napis(const W &a) {
+    if (a.typ() == Typ::Pismo) return a;
+    std::string out;
+    sw_fmt(out, a, false, 0);
+    return sw_pismo(std::move(out));
 }
 
-static W sw_zlacz(int n, W *el) {
-    Buf b = {0};
-    for (int i = 0; i < n; i++) sw_fmt(&b, el[i], 0, 0);
-    W w = sw_pismo_n(b.d ? b.d : "", b.len);
-    free(b.d);
-    return w;
+inline std::string KlatwaRzucona::kazanie() const {
+    /* Jak dawniej przez printf("%s"): pismo kończy się na pierwszym znaku zerowym. */
+    return sklad("Klątwá nie zdięta: {}", sw_napis(bieda()).pismo().tresc().c_str());
 }
 
-static void sw_obwiesc(int n, W *a, int nowy_wiersz) {
-    Buf b = {0};
-    for (int i = 0; i < n; i++) {
-        if (i) buf_str(&b, " ");
-        sw_fmt(&b, a[i], 0, 0);
+inline W sw_zlacz(std::initializer_list<W> el) {
+    std::string out;
+    for (const W &w : el) sw_fmt(out, w, false, 0);
+    return sw_pismo(std::move(out));
+}
+
+inline void sw_obwiesc(std::initializer_list<W> el, bool nowy_wiersz) {
+    std::string out;
+    bool pierwsza = true;
+    for (const W &w : el) {
+        if (!pierwsza) out += " ";
+        pierwsza = false;
+        sw_fmt(out, w, false, 0);
     }
-    if (nowy_wiersz) buf_str(&b, "\n");
-    if (b.len) fwrite(b.d, 1, b.len, stdout);
-    free(b.d);
+    if (nowy_wiersz) out += "\n";
+    if (!out.empty()) std::fwrite(out.data(), 1, out.size(), stdout);
 }
 
 /* „Wymaż ekran.” — gąbka po tablicy: kody ANSI, á gdzie się nie da, pustymi wierszami.
    Przy wyjściu do pliku albo rury gąbka suszy się w spokoju — nic nie robi. */
-static W sw_b_wymaz_ekran(int L) {
-    (void)L;
-    if (sw_ekran == 1) {
-        fputs("\033[2J\033[H", stdout); /* wymaż wszystko á wróć w lewy górny róg */
-    } else if (sw_ekran == 2) {
-        for (int i = 0; i < 40; i++) fputc('\n', stdout);
+inline W sw_b_wymaz_ekran(int) {
+    int ekran = Bieg::instancja().ekran;
+    if (ekran == 1) {
+        std::fputs("\033[2J\033[H", stdout); /* wymaż wszystko á wróć w lewy górny róg */
+    } else if (ekran == 2) {
+        for (int i = 0; i < 40; i++) std::fputc('\n', stdout);
     }
-    fflush(stdout);
-    return SW_NIC;
+    std::fflush(stdout);
+    return W{};
 }
 
 /* ─────────── prawdziwość i liczby całe ─────────── */
 
-static int sw_prawdziwe(W a, int L) {
-    (void)L;
-    switch (a.t) {
-    case T_NIC: return 0;
-    case T_LICZBA: return a.u.i != 0;
-    case T_ULAMEK: return a.u.f != 0;
-    case T_SAD: return a.u.b;
-    case T_PISMO: return a.u.s->len > 0;
-    case T_REGESTR: return a.u.r->len > 0;
-    case T_ROD: return 1;
-    case T_SPIS: return a.u.p->len > 0;
+inline bool sw_prawdziwe(const W &a) noexcept {
+    switch (a.typ()) {
+    case Typ::Nic: return false;
+    case Typ::Liczba: return a.i() != 0;
+    case Typ::Ulamek: return a.f() != 0;
+    case Typ::Sad: return a.b();
+    default: return a.rzecz()->prawdziwa();
     }
-    return 0;
 }
 
-static long long sw_calk(W a, int L) {
-    if (a.t == T_LICZBA) return a.u.i;
-    if (a.t == T_ULAMEK && a.u.f == floor(a.u.f) && fabs(a.u.f) < 9e18) return (long long)a.u.f;
-    sw_grzech(L, "Spodziewáno ſię liczby cáłey, á dano: %s.", sw_typ(a));
-    return 0;
+inline long long sw_calk(const W &a, int L) {
+    if (a.typ() == Typ::Liczba) return a.i();
+    if (a.typ() == Typ::Ulamek && a.f() == std::floor(a.f()) && std::fabs(a.f()) < 9e18)
+        return static_cast<long long>(a.f());
+    sw_grzech(L, "Spodziewáno ſię liczby cáłey, á dano: {}.", sw_typ(a));
 }
 
 /* ─────────── rachunki ─────────── */
 
 /* Liczba cała, co nie zmieści się w 64 bitach, przechodzi w ułamek (jak przy dzieleniu
- * LLONG_MIN przez -1), miast się przekręcić — w C++ takie przekręcenie to i tak rzecz niedozwolona. */
-static W sw_dodac(W a, W b, int L) {
+ * LLONG_MIN przez -1), miast się przekręcić — w C++ takie przekręcenie to rzecz niedozwolona. */
+inline W sw_dodac(const W &a, const W &b, int L) {
     long long r;
-    if (a.t == T_LICZBA && b.t == T_LICZBA && !__builtin_add_overflow(a.u.i, b.u.i, &r)) return sw_liczba(r);
-    if (sw_jest_liczba(a) && sw_jest_liczba(b)) return sw_ulamek(sw_d(a) + sw_d(b));
-    if (a.t == T_PISMO || b.t == T_PISMO) { W p[2] = {a, b}; return sw_zlacz(2, p); }
-    if (a.t == T_REGESTR && b.t == T_REGESTR) {
-        W w = sw_regestr_nowy();
-        for (size_t i = 0; i < a.u.r->len; i++) sw_wloz(w, a.u.r->el[i]);
-        for (size_t i = 0; i < b.u.r->len; i++) sw_wloz(w, b.u.r->el[i]);
-        return w;
+    if (a.typ() == Typ::Liczba && b.typ() == Typ::Liczba && !__builtin_add_overflow(a.i(), b.i(), &r))
+        return sw_liczba(r);
+    if (a.liczbowa() && b.liczbowa()) return sw_ulamek(a.d() + b.d());
+    if (a.typ() == Typ::Pismo || b.typ() == Typ::Pismo) return sw_zlacz({a, b});
+    if (a.typ() == Typ::Regestr && b.typ() == Typ::Regestr) {
+        std::vector<W> el = a.regestr().elementy();
+        const auto &drugie = b.regestr().elementy();
+        el.insert(el.end(), drugie.begin(), drugie.end());
+        return sw_regestr_z(std::move(el));
     }
-    sw_grzech(L, "Nie godzi ſię dodáwáć rzeczy tákich: %s i %s.", sw_typ(a), sw_typ(b));
-    return SW_NIC;
+    sw_grzech(L, "Nie godzi ſię dodáwáć rzeczy tákich: {} i {}.", sw_typ(a), sw_typ(b));
 }
 
-static W sw_odjac(W a, W b, int L) {
+inline W sw_odjac(const W &a, const W &b, int L) {
     long long r;
-    if (a.t == T_LICZBA && b.t == T_LICZBA && !__builtin_sub_overflow(a.u.i, b.u.i, &r)) return sw_liczba(r);
-    if (sw_jest_liczba(a) && sw_jest_liczba(b)) return sw_ulamek(sw_d(a) - sw_d(b));
-    sw_grzech(L, "Odeymowáć możná ieno liczby, á tu ſą: %s i %s.", sw_typ(a), sw_typ(b));
-    return SW_NIC;
+    if (a.typ() == Typ::Liczba && b.typ() == Typ::Liczba && !__builtin_sub_overflow(a.i(), b.i(), &r))
+        return sw_liczba(r);
+    if (a.liczbowa() && b.liczbowa()) return sw_ulamek(a.d() - b.d());
+    sw_grzech(L, "Odeymowáć możná ieno liczby, á tu ſą: {} i {}.", sw_typ(a), sw_typ(b));
 }
 
-static W sw_powiel(W s, long long n, int L) {
+inline W sw_powiel(const W &s, long long n, int L) {
     if (n < 0) sw_grzech(L, "Piſmá vieymną liczbę rázy powielić nie ſpoſób.");
-    if (!s.u.s->len) return s; /* „” razy 10^18 kręciłoby się wieki, by dać „” */
-    Buf b = {0};
-    for (long long i = 0; i < n; i++) buf_put(&b, s.u.s->d, s.u.s->len);
-    W w = sw_pismo_n(b.d ? b.d : "", b.len);
-    free(b.d);
-    return w;
+    const std::string &d = s.pismo().tresc();
+    if (d.empty()) return s; /* „” razy 10^18 kręciłoby się wieki, by dać „” */
+    std::string out;
+    for (long long i = 0; i < n; i++) out += d;
+    return sw_pismo(std::move(out));
 }
 
-static W sw_razy(W a, W b, int L) {
+inline W sw_razy(const W &a, const W &b, int L) {
     long long r;
-    if (a.t == T_LICZBA && b.t == T_LICZBA && !__builtin_mul_overflow(a.u.i, b.u.i, &r)) return sw_liczba(r);
-    if (sw_jest_liczba(a) && sw_jest_liczba(b)) return sw_ulamek(sw_d(a) * sw_d(b));
-    if (a.t == T_PISMO && sw_jest_liczba(b)) return sw_powiel(a, sw_calk(b, L), L);
-    if (sw_jest_liczba(a) && b.t == T_PISMO) return sw_powiel(b, sw_calk(a, L), L);
-    sw_grzech(L, "Mnożyć możná ieno liczby, á tu ſą: %s i %s.", sw_typ(a), sw_typ(b));
-    return SW_NIC;
+    if (a.typ() == Typ::Liczba && b.typ() == Typ::Liczba && !__builtin_mul_overflow(a.i(), b.i(), &r))
+        return sw_liczba(r);
+    if (a.liczbowa() && b.liczbowa()) return sw_ulamek(a.d() * b.d());
+    if (a.typ() == Typ::Pismo && b.liczbowa()) return sw_powiel(a, sw_calk(b, L), L);
+    if (a.liczbowa() && b.typ() == Typ::Pismo) return sw_powiel(b, sw_calk(a, L), L);
+    sw_grzech(L, "Mnożyć możná ieno liczby, á tu ſą: {} i {}.", sw_typ(a), sw_typ(b));
 }
 
-static W sw_przez(W a, W b, int L) {
-    if (!sw_jest_liczba(a) || !sw_jest_liczba(b))
-        sw_grzech(L, "Dźielić możná ieno liczby, á tu ſą: %s i %s.", sw_typ(a), sw_typ(b));
-    if (sw_d(b) == 0) sw_grzech(L, "Dźielić przez zero ſię ważyſz? Rzecz bezbożna.");
-    if (a.t == T_LICZBA && b.t == T_LICZBA) {
+inline W sw_przez(const W &a, const W &b, int L) {
+    if (!a.liczbowa() || !b.liczbowa())
+        sw_grzech(L, "Dźielić możná ieno liczby, á tu ſą: {} i {}.", sw_typ(a), sw_typ(b));
+    if (b.d() == 0) sw_grzech(L, "Dźielić przez zero ſię ważyſz? Rzecz bezbożna.");
+    if (a.typ() == Typ::Liczba && b.typ() == Typ::Liczba) {
         /* LLONG_MIN / -1 nie mieści się w liczbie (a w C++ pada od SIGFPE). */
-        if (b.u.i == -1) return a.u.i == LLONG_MIN ? sw_ulamek(-(double)a.u.i) : sw_liczba(-a.u.i);
-        if (a.u.i % b.u.i == 0) return sw_liczba(a.u.i / b.u.i);
+        if (b.i() == -1) return a.i() == LLONG_MIN ? sw_ulamek(-static_cast<double>(a.i())) : sw_liczba(-a.i());
+        if (a.i() % b.i() == 0) return sw_liczba(a.i() / b.i());
     }
-    return sw_ulamek(sw_d(a) / sw_d(b));
+    return sw_ulamek(a.d() / b.d());
 }
 
-static W sw_modulo(W a, W b, int L) {
-    if (a.t == T_LICZBA && b.t == T_LICZBA) {
-        if (b.u.i == 0) sw_grzech(L, "Reſzty z dźielenia przez zero nie dobędźieſz.");
-        if (b.u.i == -1) return sw_liczba(0); /* LLONG_MIN % -1 pada w C++ od SIGFPE */
-        long long r = a.u.i % b.u.i;
-        if (r != 0 && ((r < 0) != (b.u.i < 0))) r += b.u.i;
+inline W sw_modulo(const W &a, const W &b, int L) {
+    if (a.typ() == Typ::Liczba && b.typ() == Typ::Liczba) {
+        if (b.i() == 0) sw_grzech(L, "Reſzty z dźielenia przez zero nie dobędźieſz.");
+        if (b.i() == -1) return sw_liczba(0); /* LLONG_MIN % -1 pada w C++ od SIGFPE */
+        long long r = a.i() % b.i();
+        if (r != 0 && ((r < 0) != (b.i() < 0))) r += b.i();
         return sw_liczba(r);
     }
-    if (sw_jest_liczba(a) && sw_jest_liczba(b)) {
-        if (sw_d(b) == 0) sw_grzech(L, "Reſzty z dźielenia przez zero nie dobędźieſz.");
+    if (a.liczbowa() && b.liczbowa()) {
+        if (b.d() == 0) sw_grzech(L, "Reſzty z dźielenia przez zero nie dobędźieſz.");
         /* Jak u liczb całych: reszta ma znak dzielnika. */
-        double r = fmod(sw_d(a), sw_d(b));
-        if (r != 0 && ((r < 0) != (sw_d(b) < 0))) r += sw_d(b);
+        double r = std::fmod(a.d(), b.d());
+        if (r != 0 && ((r < 0) != (b.d() < 0))) r += b.d();
         return sw_ulamek(r);
     }
-    sw_grzech(L, "Reſztę z dźielenia brác możná ieno z liczb, á tu ſą: %s i %s.", sw_typ(a), sw_typ(b));
-    return SW_NIC;
+    sw_grzech(L, "Reſztę z dźielenia brác możná ieno z liczb, á tu ſą: {} i {}.", sw_typ(a), sw_typ(b));
 }
 
-static W sw_potega(W a, W b, int L) {
-    if (a.t == T_LICZBA && b.t == T_LICZBA && b.u.i >= 0) {
-        long long r = 1, x = a.u.i, e = b.u.i;
-        int za_wielka = 0;
+inline W sw_potega(const W &a, const W &b, int L) {
+    if (a.typ() == Typ::Liczba && b.typ() == Typ::Liczba && b.i() >= 0) {
+        long long r = 1, x = a.i(), e = b.i();
+        bool za_wielka = false;
         while (e > 0 && !za_wielka) {
             if (e & 1) za_wielka |= __builtin_mul_overflow(r, x, &r);
             e >>= 1;
@@ -515,782 +686,650 @@ static W sw_potega(W a, W b, int L) {
         }
         if (!za_wielka) return sw_liczba(r);
     }
-    if (sw_jest_liczba(a) && sw_jest_liczba(b)) return sw_ulamek(pow(sw_d(a), sw_d(b)));
-    sw_grzech(L, "Do potęgi podnośić możná ieno liczby, á tu ſą: %s i %s.", sw_typ(a), sw_typ(b));
-    return SW_NIC;
+    if (a.liczbowa() && b.liczbowa()) return sw_ulamek(std::pow(a.d(), b.d()));
+    sw_grzech(L, "Do potęgi podnośić możná ieno liczby, á tu ſą: {} i {}.", sw_typ(a), sw_typ(b));
 }
 
-static W sw_przeciwne(W a, int L) {
-    if (a.t == T_LICZBA) return a.u.i == LLONG_MIN ? sw_ulamek(-(double)a.u.i) : sw_liczba(-a.u.i);
-    if (a.t == T_ULAMEK) return sw_ulamek(-a.u.f);
-    sw_grzech(L, "Przećiwieńſtwá ma ieno liczbá, nie %s.", sw_typ(a));
-    return SW_NIC;
+inline W sw_przeciwne(const W &a, int L) {
+    if (a.typ() == Typ::Liczba) return a.i() == LLONG_MIN ? sw_ulamek(-static_cast<double>(a.i())) : sw_liczba(-a.i());
+    if (a.typ() == Typ::Ulamek) return sw_ulamek(-a.f());
+    sw_grzech(L, "Przećiwieńſtwá ma ieno liczbá, nie {}.", sw_typ(a));
 }
 
 /* ─────────── porównania ─────────── */
 
-static long long sw_spis_szukaj(Spis *s, W k);
+inline bool sw_rowne_(const W &a, const W &b);
 
-/* Pary regestrów (albo spisów) właśnie porównywanych. Para, co wraca w głąb samej siebie, uchodzi
- * za równą — inaczej regestr zawierający sam siebie porównywałby się do przepełnienia stosu. */
-static const void **sw_rowne_pary;
-static size_t sw_rowne_n, sw_rowne_cap;
-
-static int sw_rowne_(W a, W b);
-
-static int sw_rowne_w_toku(const void *x, const void *y) {
-    for (size_t i = 0; i < sw_rowne_n; i += 2)
-        if (sw_rowne_pary[i] == x && sw_rowne_pary[i + 1] == y) return 1;
-    if (sw_rowne_n + 2 > sw_rowne_cap) {
-        sw_rowne_cap = sw_rowne_cap ? sw_rowne_cap * 2 : 64;
-        sw_rowne_pary = (const void **)realloc(sw_rowne_pary, sw_rowne_cap * sizeof *sw_rowne_pary);
-        if (!sw_rowne_pary) { fputs("Pámięći zábrákło.\n", stderr); exit(1); }
-    }
-    sw_rowne_pary[sw_rowne_n++] = x;
-    sw_rowne_pary[sw_rowne_n++] = y;
-    return 0;
-}
-
-static int sw_rowne_regestry(Regestr *x, Regestr *y) {
-    if (sw_rowne_w_toku(x, y)) return 1;
-    int r = 1;
-    for (size_t i = 0; r && i < x->len; i++) r = sw_rowne_(x->el[i], y->el[i]);
-    sw_rowne_n -= 2;
-    return r;
-}
-
-static int sw_rowne_spisy(Spis *x, Spis *y) {
-    if (sw_rowne_w_toku(x, y)) return 1;
-    int r = 1;
-    for (size_t i = 0; r && i < x->len; i++) {
-        long long j = sw_spis_szukaj(y, x->klucze[i]);
-        r = j >= 0 && sw_rowne_(x->wart[i], y->wart[j]);
-    }
-    sw_rowne_n -= 2;
+/* Porównanie dwóch rzeczy złożonych; para już porównywana w głębi uchodzi za równą. */
+template <class Porownanie> bool sw_rowne_w_glab(const void *x, const void *y, Porownanie &&porownaj) {
+    auto &w_toku = Bieg::instancja().porownywane;
+    auto [miejsce, nowa] = w_toku.insert({x, y});
+    if (!nowa) return true;
+    bool r = porownaj();
+    w_toku.erase(miejsce);
     return r;
 }
 
 /* Liczba cała przeciw ułamkowi: -1, 0, 1, a 2 dla niewiadomej. Nie przez (double)i, bo powyżej
  * 2^53 rzutowanie gubi cyfry i 9007199254740993 wyszłoby równe 9007199254740992,0. */
-static int sw_cmp_i_f(long long i, double f) {
-    if (isnan(f)) return 2;
+inline int sw_cmp_i_f(long long i, double f) {
+    if (std::isnan(f)) return 2;
     if (f >= 9223372036854775808.0) return -1;
     if (f < -9223372036854775808.0) return 1;
-    double fl = floor(f);
-    long long k = (long long)fl;
+    double fl = std::floor(f);
+    long long k = static_cast<long long>(fl);
     if (i != k) return i < k ? -1 : 1;
     return f > fl ? -1 : 0;
 }
 
-static int sw_rowne_(W a, W b) {
-    if (sw_jest_liczba(a) && sw_jest_liczba(b)) {
-        if (a.t == T_LICZBA && b.t == T_LICZBA) return a.u.i == b.u.i;
-        if (a.t == T_LICZBA && b.t == T_ULAMEK) return sw_cmp_i_f(a.u.i, b.u.f) == 0;
-        if (a.t == T_ULAMEK && b.t == T_LICZBA) return sw_cmp_i_f(b.u.i, a.u.f) == 0;
-        return sw_d(a) == sw_d(b);
+inline bool sw_rowne_(const W &a, const W &b) {
+    if (a.liczbowa() && b.liczbowa()) {
+        if (a.typ() == Typ::Liczba && b.typ() == Typ::Liczba) return a.i() == b.i();
+        if (a.typ() == Typ::Liczba) return sw_cmp_i_f(a.i(), b.f()) == 0;
+        if (b.typ() == Typ::Liczba) return sw_cmp_i_f(b.i(), a.f()) == 0;
+        return a.d() == b.d();
     }
-    if (a.t != b.t) return 0;
-    switch (a.t) {
-    case T_NIC: return 1;
-    case T_SAD: return a.u.b == b.u.b;
-    case T_PISMO: return a.u.s->len == b.u.s->len && memcmp(a.u.s->d, b.u.s->d, a.u.s->len) == 0;
-    case T_REGESTR:
-        if (a.u.r == b.u.r) return 1;
-        if (a.u.r->len != b.u.r->len) return 0;
-        return sw_rowne_regestry(a.u.r, b.u.r);
-    case T_ROD: return a.u.o == b.u.o;
-    case T_SPIS:
-        if (a.u.p == b.u.p) return 1;
-        if (a.u.p->len != b.u.p->len) return 0;
-        return sw_rowne_spisy(a.u.p, b.u.p);
-    default: return 0;
+    if (a.typ() != b.typ()) return false;
+    switch (a.typ()) {
+    case Typ::Nic: return true;
+    case Typ::Sad: return a.b() == b.b();
+    case Typ::Pismo: return a.pismo().tresc() == b.pismo().tresc();
+    case Typ::Regestr: {
+        const auto &x = a.regestr().elementy(), &y = b.regestr().elementy();
+        if (&x == &y) return true;
+        if (x.size() != y.size()) return false;
+        return sw_rowne_w_glab(&x, &y, [&] { return std::ranges::equal(x, y, sw_rowne_); });
+    }
+    case Typ::Rod: return a.rzecz() == b.rzecz();
+    case Typ::Spis: {
+        const Spis &x = a.spis(), &y = b.spis();
+        if (&x == &y) return true;
+        if (x.klucze().size() != y.klucze().size()) return false;
+        return sw_rowne_w_glab(&x, &y, [&] {
+            for (std::size_t i = 0; i < x.klucze().size(); i++) {
+                auto j = y.szukaj(x.klucze()[i]);
+                if (!j || !sw_rowne_(x.wartosci()[i], y.wartosci()[*j])) return false;
+            }
+            return true;
+        });
+    }
+    default: return false;
     }
 }
 
-static int sw_porownaj(W a, W b, int L) {
-    if (sw_jest_liczba(a) && sw_jest_liczba(b)) {
-        if (a.t == T_LICZBA && b.t == T_LICZBA) return (a.u.i > b.u.i) - (a.u.i < b.u.i);
-        if (a.t == T_LICZBA && b.t == T_ULAMEK) { int c = sw_cmp_i_f(a.u.i, b.u.f); return c == 2 ? 0 : c; }
-        if (a.t == T_ULAMEK && b.t == T_LICZBA) { int c = sw_cmp_i_f(b.u.i, a.u.f); return c == 2 ? 0 : -c; }
-        double x = sw_d(a), y = sw_d(b);
+inline int sw_porownaj(const W &a, const W &b, int L) {
+    if (a.liczbowa() && b.liczbowa()) {
+        if (a.typ() == Typ::Liczba && b.typ() == Typ::Liczba) return (a.i() > b.i()) - (a.i() < b.i());
+        if (a.typ() == Typ::Liczba) {
+            int c = sw_cmp_i_f(a.i(), b.f());
+            return c == 2 ? 0 : c;
+        }
+        if (b.typ() == Typ::Liczba) {
+            int c = sw_cmp_i_f(b.i(), a.f());
+            return c == 2 ? 0 : -c;
+        }
+        double x = a.d(), y = b.d();
         return (x > y) - (x < y);
     }
-    if (a.t == T_PISMO && b.t == T_PISMO) {
-        size_t n = a.u.s->len < b.u.s->len ? a.u.s->len : b.u.s->len;
-        int c = memcmp(a.u.s->d, b.u.s->d, n);
-        if (c) return c < 0 ? -1 : 1;
-        return (a.u.s->len > b.u.s->len) - (a.u.s->len < b.u.s->len);
+    if (a.typ() == Typ::Pismo && b.typ() == Typ::Pismo) {
+        int c = a.pismo().tresc().compare(b.pismo().tresc());
+        return (c > 0) - (c < 0);
     }
-    sw_grzech(L, "Nie dá ſię porównáć rzeczy tákich: %s i %s.", sw_typ(a), sw_typ(b));
-    return 0;
+    sw_grzech(L, "Nie dá ſię porównáć rzeczy tákich: {} i {}.", sw_typ(a), sw_typ(b));
 }
 
-static W sw_rowne(W a, W b, int L) { (void)L; return sw_sad(sw_rowne_(a, b)); }
-static W sw_rozne(W a, W b, int L) { (void)L; return sw_sad(!sw_rowne_(a, b)); }
-static W sw_mniejsze(W a, W b, int L) { return sw_sad(sw_porownaj(a, b, L) < 0); }
-static W sw_wieksze(W a, W b, int L) { return sw_sad(sw_porownaj(a, b, L) > 0); }
-static W sw_niewieksze(W a, W b, int L) { return sw_sad(sw_porownaj(a, b, L) <= 0); }
-static W sw_niemniejsze(W a, W b, int L) { return sw_sad(sw_porownaj(a, b, L) >= 0); }
+inline W sw_rowne(const W &a, const W &b, int) { return sw_sad(sw_rowne_(a, b)); }
+inline W sw_rozne(const W &a, const W &b, int) { return sw_sad(!sw_rowne_(a, b)); }
+inline W sw_mniejsze(const W &a, const W &b, int L) { return sw_sad(sw_porownaj(a, b, L) < 0); }
+inline W sw_wieksze(const W &a, const W &b, int L) { return sw_sad(sw_porownaj(a, b, L) > 0); }
+inline W sw_niewieksze(const W &a, const W &b, int L) { return sw_sad(sw_porownaj(a, b, L) <= 0); }
+inline W sw_niemniejsze(const W &a, const W &b, int L) { return sw_sad(sw_porownaj(a, b, L) >= 0); }
 
-static W sw_podzielne(W a, W b, int L) {
+inline W sw_podzielne(const W &a, const W &b, int L) {
     long long x = sw_calk(a, L), y = sw_calk(b, L);
     if (y == 0) sw_grzech(L, "Przez zero nic ſię nie dźieli — rzecz bezbożna.");
     return sw_sad(y == -1 || x % y == 0);
 }
 
-static W sw_parzyste(W a, int L) { return sw_sad(sw_calk(a, L) % 2 == 0); }
-static W sw_nieparzyste(W a, int L) { return sw_sad(sw_calk(a, L) % 2 != 0); }
+inline W sw_parzyste(const W &a, int L) { return sw_sad(sw_calk(a, L) % 2 == 0); }
+inline W sw_nieparzyste(const W &a, int L) { return sw_sad(sw_calk(a, L) % 2 != 0); }
 
-static W sw_dodatnie(W a, int L) {
-    if (!sw_jest_liczba(a)) sw_grzech(L, "Dodátnia bywa ieno liczbá, nie %s.", sw_typ(a));
-    return sw_sad(sw_d(a) > 0);
+inline W sw_dodatnie(const W &a, int L) {
+    if (!a.liczbowa()) sw_grzech(L, "Dodátnia bywa ieno liczbá, nie {}.", sw_typ(a));
+    return sw_sad(a.d() > 0);
 }
 
-static W sw_ujemne(W a, int L) {
-    if (!sw_jest_liczba(a)) sw_grzech(L, "Vieymna bywa ieno liczbá, nie %s.", sw_typ(a));
-    return sw_sad(sw_d(a) < 0);
+inline W sw_ujemne(const W &a, int L) {
+    if (!a.liczbowa()) sw_grzech(L, "Vieymna bywa ieno liczbá, nie {}.", sw_typ(a));
+    return sw_sad(a.d() < 0);
 }
 
-static W sw_puste(W a, int L) {
-    switch (a.t) {
-    case T_NIC: return sw_sad(1);
-    case T_PISMO: return sw_sad(a.u.s->len == 0);
-    case T_REGESTR: return sw_sad(a.u.r->len == 0);
-    case T_SPIS: return sw_sad(a.u.p->len == 0);
-    default: sw_grzech(L, "Puſtá bywa ieno rzecz, co coś mieśći, nie %s.", sw_typ(a));
+inline W sw_puste(const W &a, int L) {
+    switch (a.typ()) {
+    case Typ::Nic: return sw_sad(true);
+    case Typ::Pismo:
+    case Typ::Regestr:
+    case Typ::Spis: return sw_sad(a.rzecz()->dlugosc() == 0u);
+    default: sw_grzech(L, "Puſtá bywa ieno rzecz, co coś mieśći, nie {}.", sw_typ(a));
     }
-    return SW_NIC;
 }
 
-/* ─────────── piſmá ─────────── */
+/* ─────────── elementy ─────────── */
 
-static size_t sw_off(Pismo *p, size_t k) {
-    size_t i = 0, z = 0;
-    while (i < p->len) {
-        if (z == k) return i;
-        i++;
-        while (i < p->len && ((unsigned char)p->d[i] & 0xC0) == 0x80) i++;
-        z++;
-    }
-    return p->len;
-}
+inline W sw_znak(const Pismo &p, std::size_t k) { return sw_pismo(std::string(p.znak(k))); }
 
-static W sw_znak(Pismo *p, size_t k) {
-    size_t a = sw_off(p, k), b = sw_off(p, k + 1);
-    return sw_pismo_n(p->d + a, b - a);
-}
-
-static long long sw_indeks(W i, long long dl, int L) {
+inline std::size_t sw_indeks(const W &i, std::size_t dl, int L) {
     long long k = sw_calk(i, L);
-    if (k == 0)
-        sw_grzech(L, "Elementu zerowego nie mász — liczymy od iednego, iáko Pan Bóg przykazał.");
-    if (k < 1 || k > dl) {
-        if (dl == 0) sw_grzech(L, "Śięgaſz po element %lld, á tu pusto — ani iednego nie mász.", k);
-        sw_grzech(L, "Śięgaſz po element %lld, á ieſt ich ledwie %lld.", k, dl);
+    if (k == 0) sw_grzech(L, "Elementu zerowego nie mász — liczymy od iednego, iáko Pan Bóg przykazał.");
+    if (k < 1 || k > static_cast<long long>(dl)) {
+        if (dl == 0) sw_grzech(L, "Śięgaſz po element {}, á tu pusto — ani iednego nie mász.", k);
+        sw_grzech(L, "Śięgaſz po element {}, á ieſt ich ledwie {}.", k, static_cast<long long>(dl));
     }
-    return k - 1;
+    return static_cast<std::size_t>(k - 1);
 }
 
 /* ─────────── spisy ─────────── */
 
-static unsigned long long sw_skrot(W k) {
-    unsigned long long h;
-    switch (k.t) {
-    case T_LICZBA:
-        h = (unsigned long long)k.u.i;
-        h ^= h >> 33;
-        h *= 0xff51afd7ed558ccdULL;
-        return h ^ (h >> 33);
-    case T_SAD: return k.u.b ? 0x9e3779b97f4a7c15ULL : 0x7f4a7c159e3779b9ULL;
-    case T_PISMO:
-        h = 1469598103934665603ULL;
-        for (size_t i = 0; i < k.u.s->len; i++) {
-            h ^= (unsigned char)k.u.s->d[i];
-            h *= 1099511628211ULL;
-        }
-        return h;
-    default: return 0;
-    }
-}
-
 /* Klucz zdatny do spisu; ułamek bez reszty staje się liczbą, by 2 i 2,0 trafiały w jedno. */
-static W sw_klucz(W k, int L) {
-    if (k.t == T_ULAMEK && k.u.f == floor(k.u.f) && fabs(k.u.f) < 9e18) return sw_liczba((long long)k.u.f);
-    if (k.t == T_LICZBA || k.t == T_PISMO || k.t == T_SAD) return k;
-    sw_grzech(L, "Kluczem w ſpiśie bywá liczbá, piſmo álbo prawdá, nie %s.", sw_typ(k));
-    return SW_NIC;
+inline W sw_klucz(const W &k, int L) {
+    if (k.typ() == Typ::Ulamek && k.f() == std::floor(k.f()) && std::fabs(k.f()) < 9e18)
+        return sw_liczba(static_cast<long long>(k.f()));
+    if (k.typ() == Typ::Liczba || k.typ() == Typ::Pismo || k.typ() == Typ::Sad) return k;
+    sw_grzech(L, "Kluczem w ſpiśie bywá liczbá, piſmo álbo prawdá, nie {}.", sw_typ(k));
 }
 
-static W sw_spis_nowy(void) {
-    Spis *s = (Spis *)sw_alloc(sizeof *s);
-    memset(s, 0, sizeof *s);
-    W w;
-    w.t = T_SPIS;
-    w.u.p = s;
-    return w;
-}
+inline W sw_spis_nowy() { return W(std::make_shared<Spis>()); }
 
-static long long sw_spis_szukaj(Spis *s, W k) {
-    if (k.t == T_ULAMEK && k.u.f == floor(k.u.f) && fabs(k.u.f) < 9e18) k = sw_liczba((long long)k.u.f);
-    if (!s->nidx || (k.t != T_LICZBA && k.t != T_PISMO && k.t != T_SAD)) return -1;
-    size_t m = s->nidx - 1, i = (size_t)sw_skrot(k) & m;
-    for (;;) {
-        long long j = s->idx[i];
-        if (j < 0) return -1;
-        if (sw_rowne_(s->klucze[j], k)) return j;
-        i = (i + 1) & m;
-    }
-}
+inline void sw_spis_wloz(const W &sp, const W &k, const W &v, int L) { sp.spis().wloz(sw_klucz(k, L), v); }
 
-static void sw_spis_indeksuj(Spis *s) {
-    size_t n = 16;
-    while (n < s->len * 2 + 2) n *= 2;
-    s->idx = (long long *)sw_realloc(s->idx, n * sizeof(long long));
-    s->nidx = n;
-    for (size_t i = 0; i < n; i++) s->idx[i] = -1;
-    for (size_t j = 0; j < s->len; j++) {
-        size_t i = (size_t)sw_skrot(s->klucze[j]) & (n - 1);
-        while (s->idx[i] >= 0) i = (i + 1) & (n - 1);
-        s->idx[i] = (long long)j;
-    }
-}
-
-static void sw_spis_wloz(W sp, W k, W v, int L) {
-    Spis *s = sp.u.p;
-    k = sw_klucz(k, L);
-    long long j = sw_spis_szukaj(s, k);
-    if (j >= 0) {
-        s->wart[j] = v;
-        return;
-    }
-    if (s->len == s->cap) {
-        s->cap = s->cap ? s->cap * 2 : 8;
-        s->klucze = (W *)sw_realloc(s->klucze, s->cap * sizeof(W));
-        s->wart = (W *)sw_realloc(s->wart, s->cap * sizeof(W));
-    }
-    s->klucze[s->len] = k;
-    s->wart[s->len] = v;
-    s->len++;
-    if (s->len * 2 + 2 > s->nidx) {
-        sw_spis_indeksuj(s);
-    } else {
-        size_t i = (size_t)sw_skrot(k) & (s->nidx - 1);
-        while (s->idx[i] >= 0) i = (i + 1) & (s->nidx - 1);
-        s->idx[i] = (long long)(s->len - 1);
-    }
-}
-
-/* Spis z par: (W[]){klucz, wartość, klucz, wartość, …}. */
-static W sw_spis_z(int n, W *pary, int L) {
+/* Spis z par {klucz, wartość}. */
+inline W sw_spis_z(std::initializer_list<std::pair<W, W>> pary, int L) {
     W w = sw_spis_nowy();
-    for (int i = 0; i < n; i++) sw_spis_wloz(w, pary[2 * i], pary[2 * i + 1], L);
+    for (const auto &[k, v] : pary) sw_spis_wloz(w, k, v, L);
     return w;
 }
 
-static W sw_spis_wez(W sp, W k, int L) {
-    long long j = sw_spis_szukaj(sp.u.p, sw_klucz(k, L));
-    return j < 0 ? SW_NIC : sp.u.p->wart[j];
+inline W sw_spis_wez(const W &sp, const W &k, int L) {
+    auto j = sp.spis().szukaj(sw_klucz(k, L));
+    return j ? sp.spis().wartosci()[*j] : W{};
 }
 
-static void sw_spis_wyrzuc(Spis *s, W k) {
-    long long j = sw_spis_szukaj(s, k);
-    if (j < 0) return;
-    size_t reszta = s->len - (size_t)j - 1;
-    memmove(s->klucze + j, s->klucze + j + 1, reszta * sizeof(W));
-    memmove(s->wart + j, s->wart + j + 1, reszta * sizeof(W));
-    s->len--;
-    sw_spis_indeksuj(s);
+inline W sw_b_klucze(const W &x, int L) {
+    if (x.typ() != Typ::Spis) sw_grzech(L, "Klucze ma ieno ſpis, nie {}.", sw_typ(x));
+    return sw_regestr_z(x.spis().klucze());
 }
 
-static W sw_b_klucze(W x, int L) {
-    if (x.t != T_SPIS) sw_grzech(L, "Klucze ma ieno ſpis, nie %s.", sw_typ(x));
-    return sw_regestr_z((int)x.u.p->len, x.u.p->klucze);
-}
-
-static W sw_b_wartosci(W x, int L) {
-    if (x.t != T_SPIS) sw_grzech(L, "Wártośći po kluczach ma ieno ſpis, nie %s.", sw_typ(x));
-    return sw_regestr_z((int)x.u.p->len, x.u.p->wart);
+inline W sw_b_wartosci(const W &x, int L) {
+    if (x.typ() != Typ::Spis) sw_grzech(L, "Wártośći po kluczach ma ieno ſpis, nie {}.", sw_typ(x));
+    return sw_regestr_z(x.spis().wartosci());
 }
 
 /* Zaczątek dla «Zwiększ ceny pod „chleb”», gdy klucza jeszcze nie ma: zero, jedynka,
  * puste pismo albo nowy regestr — zależnie od tego, co się dokłada.
  * Rachunki: 0 dodać, 1 odjąć, 2 mnożyć, 3 dzielić, 4 dołożyć. */
-static W sw_zaczatek(W cur, W v, int rachunek) {
-    if (cur.t != T_NIC) return cur;
+inline W sw_zaczatek(const W &cur, const W &v, int rachunek) {
+    if (cur.typ() != Typ::Nic) return cur;
     /* «Dodaj» zaczyna od regestru i dla liczb (statut: „brakujący klucz zaczyna od pustego
      * regestru”), inaczej «Dodaj 5 do ocen pod „Jan”» liczyłoby 0 + 5, a nie [5]. */
     if (rachunek == 4) return sw_regestr_nowy();
-    if (sw_jest_liczba(v)) return rachunek == 2 ? sw_liczba(1) : rachunek == 3 ? cur : sw_liczba(0);
-    if (rachunek == 0 && v.t == T_PISMO) return sw_pismo_n("", 0);
+    if (v.liczbowa()) return rachunek == 2 ? sw_liczba(1) : rachunek == 3 ? cur : sw_liczba(0);
+    if (rachunek == 0 && v.typ() == Typ::Pismo) return sw_pismo("");
     return cur;
 }
 
 /* ─────────── regestry ─────────── */
 
-static W sw_element(W c, W i, int L) {
-    if (c.t == T_SPIS) return sw_spis_wez(c, i, L);
-    if (c.t == T_REGESTR) return c.u.r->el[sw_indeks(i, (long long)c.u.r->len, L)];
-    if (c.t == T_PISMO) return sw_znak(c.u.s, (size_t)sw_indeks(i, (long long)c.u.s->zn, L));
-    sw_grzech(L, "Z rzeczy tákiey (%s) elementu nie wyiąć.", sw_typ(c));
-    return SW_NIC;
+inline W sw_element(const W &c, const W &i, int L) {
+    if (c.typ() == Typ::Spis) return sw_spis_wez(c, i, L);
+    if (c.typ() == Typ::Regestr) {
+        auto &el = c.regestr().elementy();
+        return el[sw_indeks(i, el.size(), L)];
+    }
+    if (c.typ() == Typ::Pismo) return sw_znak(c.pismo(), sw_indeks(i, c.pismo().znakow(), L));
+    sw_grzech(L, "Z rzeczy tákiey ({}) elementu nie wyiąć.", sw_typ(c));
 }
 
-static void sw_ustaw(W c, W i, W v, int L) {
-    if (c.t == T_PISMO) sw_grzech(L, "Piſmá zmieniáć nie lza — vtwórz nowe.");
-    if (c.t == T_SPIS) {
+inline void sw_ustaw(const W &c, const W &i, const W &v, int L) {
+    if (c.typ() == Typ::Pismo) sw_grzech(L, "Piſmá zmieniáć nie lza — vtwórz nowe.");
+    if (c.typ() == Typ::Spis) {
         sw_spis_wloz(c, i, v, L);
         return;
     }
-    if (c.t != T_REGESTR) sw_grzech(L, "Z rzeczy tákiey (%s) elementu nie zmienić.", sw_typ(c));
-    c.u.r->el[sw_indeks(i, (long long)c.u.r->len, L)] = v;
+    if (c.typ() != Typ::Regestr) sw_grzech(L, "Z rzeczy tákiey ({}) elementu nie zmienić.", sw_typ(c));
+    auto &el = c.regestr().elementy();
+    el[sw_indeks(i, el.size(), L)] = v;
 }
 
-static W sw_ostatni(W c, int L) {
-    if (c.t == T_REGESTR) {
-        if (!c.u.r->len) sw_grzech(L, "Regeſtr puſty — oſtátniego elementu w nim nie ma.");
-        return c.u.r->el[c.u.r->len - 1];
+inline W sw_ostatni(const W &c, int L) {
+    if (c.typ() == Typ::Regestr) {
+        auto &el = c.regestr().elementy();
+        if (el.empty()) sw_grzech(L, "Regeſtr puſty — oſtátniego elementu w nim nie ma.");
+        return el.back();
     }
-    if (c.t == T_PISMO) {
-        if (!c.u.s->zn) sw_grzech(L, "Piſmo puſte — oſtátniey litery w nim nie ma.");
-        return sw_znak(c.u.s, c.u.s->zn - 1);
+    if (c.typ() == Typ::Pismo) {
+        if (!c.pismo().znakow()) sw_grzech(L, "Piſmo puſte — oſtátniey litery w nim nie ma.");
+        return sw_znak(c.pismo(), c.pismo().znakow() - 1);
     }
-    sw_grzech(L, "Z rzeczy tákiey (%s) elementu nie wyiąć.", sw_typ(c));
-    return SW_NIC;
+    sw_grzech(L, "Z rzeczy tákiey ({}) elementu nie wyiąć.", sw_typ(c));
 }
 
-static void sw_ustaw_ostatni(W c, W v, int L) {
-    if (c.t != T_REGESTR) sw_grzech(L, "Zmieniáć możná ieno elementy regeſtru.");
-    if (!c.u.r->len) sw_grzech(L, "Regeſtr puſty — oſtátniego elementu w nim nie ma.");
-    c.u.r->el[c.u.r->len - 1] = v;
+inline void sw_ustaw_ostatni(const W &c, const W &v, int L) {
+    if (c.typ() != Typ::Regestr) sw_grzech(L, "Zmieniáć możná ieno elementy regeſtru.");
+    auto &el = c.regestr().elementy();
+    if (el.empty()) sw_grzech(L, "Regeſtr puſty — oſtátniego elementu w nim nie ma.");
+    el.back() = v;
 }
 
-static W sw_dlugosc(W c, int L) {
-    if (c.t == T_REGESTR) return sw_liczba((long long)c.u.r->len);
-    if (c.t == T_PISMO) return sw_liczba((long long)c.u.s->zn);
-    if (c.t == T_SPIS) return sw_liczba((long long)c.u.p->len);
-    sw_grzech(L, "Długośći nie ma rzecz táka: %s.", sw_typ(c));
-    return SW_NIC;
+inline W sw_dlugosc(const W &c, int L) {
+    if (Rzecz *r = c.rzecz())
+        if (auto n = r->dlugosc()) return sw_liczba(static_cast<long long>(*n));
+    sw_grzech(L, "Długośći nie ma rzecz táka: {}.", sw_typ(c));
 }
 
-static long long sw_iter_dl(W c, int L) {
-    if (c.t == T_REGESTR) return (long long)c.u.r->len;
-    if (c.t == T_PISMO) return (long long)c.u.s->zn;
-    if (c.t == T_SPIS) return (long long)c.u.p->len;
-    sw_grzech(L, "Po rzeczy tákiey (%s) chodźić element po elemenćie nie ſpoſób.", sw_typ(c));
-    return 0;
+/* «Dla każdego x z c»: długość czyta się co obrót, by pętla widziała, co w niej dołożono. */
+inline long long sw_iter_dl(const W &c, int L) {
+    if (Rzecz *r = c.rzecz())
+        if (auto n = r->dlugosc()) return static_cast<long long>(*n);
+    sw_grzech(L, "Po rzeczy tákiey ({}) chodźić element po elemenćie nie ſpoſób.", sw_typ(c));
 }
 
-static W sw_iter_el(W c, long long k, int L) {
-    (void)L;
-    if (c.t == T_REGESTR) return c.u.r->el[k];
-    if (c.t == T_SPIS) return c.u.p->klucze[k];
-    return sw_znak(c.u.s, (size_t)k);
+inline W sw_iter_el(const W &c, long long k, int) {
+    auto i = static_cast<std::size_t>(k);
+    if (c.typ() == Typ::Regestr) return c.regestr().elementy()[i];
+    if (c.typ() == Typ::Spis) return c.spis().klucze()[i];
+    return sw_znak(c.pismo(), i);
 }
 
-static W sw_wspak(W a, int L) {
-    if (a.t == T_REGESTR) {
-        W w = sw_regestr_nowy();
-        for (size_t i = a.u.r->len; i > 0; i--) sw_wloz(w, a.u.r->el[i - 1]);
-        return w;
+inline W sw_wspak(const W &a, int L) {
+    if (a.typ() == Typ::Regestr) {
+        const auto &el = a.regestr().elementy();
+        return sw_regestr_z(std::vector<W>(el.rbegin(), el.rend()));
     }
-    if (a.t == T_PISMO) {
-        Pismo *p = a.u.s;
-        char *t = (char *)sw_alloc(p->len + 1);
-        size_t o = p->len, i = 0;
-        while (i < p->len) {
-            size_t j = i + 1;
-            while (j < p->len && ((unsigned char)p->d[j] & 0xC0) == 0x80) j++;
-            o -= j - i;
-            memcpy(t + o, p->d + i, j - i);
-            i = j;
-        }
-        W w = sw_pismo_n(t, p->len);
-        free(t);
-        return w;
+    if (a.typ() == Typ::Pismo) {
+        const Pismo &p = a.pismo();
+        std::vector<std::string_view> znaki(p.begin(), p.end());
+        std::string out;
+        out.reserve(p.tresc().size());
+        for (auto z = znaki.rbegin(); z != znaki.rend(); ++z) out += *z;
+        return sw_pismo(std::move(out));
     }
-    sw_grzech(L, "Wſpak czytáć możná piſmo álbo regeſtr, nie %s.", sw_typ(a));
-    return SW_NIC;
+    sw_grzech(L, "Wſpak czytáć możná piſmo álbo regeſtr, nie {}.", sw_typ(a));
 }
 
-static W sw_zawiera(W c, W x, int L) {
-    if (c.t == T_REGESTR) {
-        for (size_t i = 0; i < c.u.r->len; i++)
-            if (sw_rowne_(c.u.r->el[i], x)) return sw_sad(1);
-        return sw_sad(0);
+inline W sw_zawiera(const W &c, const W &x, int L) {
+    if (c.typ() == Typ::Regestr)
+        return sw_sad(std::ranges::any_of(c.regestr().elementy(), [&](const W &e) { return sw_rowne_(e, x); }));
+    if (c.typ() == Typ::Pismo) {
+        if (x.typ() == Typ::Nic) return sw_sad(false); /* inaczej „nicpoń” zawierałby nic */
+        return sw_sad(c.pismo().tresc().find(sw_napis(x).pismo().tresc()) != std::string::npos);
     }
-    if (c.t == T_PISMO) {
-        if (x.t == T_NIC) return sw_sad(0); /* inaczej „nicpoń” zawierałby nic */
-        W s = sw_napis(x);
-        return sw_sad(memmem(c.u.s->d, c.u.s->len, s.u.s->d, s.u.s->len) != NULL);
-    }
-    if (c.t == T_SPIS) return sw_sad(sw_spis_szukaj(c.u.p, x) >= 0);
-    sw_grzech(L, "Rzecz táka (%s) niczego w ſobie nie mieśći.", sw_typ(c));
-    return SW_NIC;
+    if (c.typ() == Typ::Spis) return sw_sad(c.spis().szukaj(x).has_value());
+    sw_grzech(L, "Rzecz táka ({}) niczego w ſobie nie mieśći.", sw_typ(c));
 }
 
-static W sw_dodaj(W cel, W v, int L) {
-    if (cel.t == T_REGESTR) {
+inline W sw_dodaj(const W &cel, const W &v, int L) {
+    if (cel.typ() == Typ::Regestr) {
         sw_wloz(cel, v);
         return cel;
     }
     return sw_dodac(cel, v, L);
 }
 
-static void sw_usun(W c, W i, int L) {
-    if (c.t != T_REGESTR) sw_grzech(L, "Uſuwáć możná ieno z regeſtru, nie z: %s.", sw_typ(c));
-    Regestr *r = c.u.r;
-    if (i.t == T_NIC) {
-        if (!r->len) sw_grzech(L, "Regeſtr puſty — nie máſz czego uſuwáć.");
-        r->len--;
+inline void sw_usun(const W &c, const W &i, int L) {
+    if (c.typ() != Typ::Regestr) sw_grzech(L, "Uſuwáć możná ieno z regeſtru, nie z: {}.", sw_typ(c));
+    auto &el = c.regestr().elementy();
+    if (i.typ() == Typ::Nic) {
+        if (el.empty()) sw_grzech(L, "Regeſtr puſty — nie máſz czego uſuwáć.");
+        el.pop_back();
         return;
     }
-    long long k = sw_indeks(i, (long long)r->len, L);
-    memmove(r->el + k, r->el + k + 1, (r->len - (size_t)k - 1) * sizeof(W));
-    r->len--;
+    el.erase(el.begin() + static_cast<std::ptrdiff_t>(sw_indeks(i, el.size(), L)));
 }
 
 /* «Usuń „chleb” z cen»: ze spisu wyrzuca klucz, z regestru pierwszy równy element. */
-static W sw_usun_wartosc(W c, W v, int L) {
-    if (c.t == T_SPIS) {
-        sw_spis_wyrzuc(c.u.p, v);
-        return SW_NIC;
+inline W sw_usun_wartosc(const W &c, const W &v, int L) {
+    if (c.typ() == Typ::Spis) {
+        c.spis().wyrzuc(v);
+        return W{};
     }
-    if (c.t != T_REGESTR) sw_grzech(L, "Uſuwáć możná ieno z regeſtru álbo ze ſpiſu, nie z: %s.", sw_typ(c));
-    Regestr *r = c.u.r;
-    for (size_t k = 0; k < r->len; k++)
-        if (sw_rowne_(r->el[k], v)) {
-            memmove(r->el + k, r->el + k + 1, (r->len - k - 1) * sizeof(W));
-            r->len--;
-            break;
-        }
-    return SW_NIC;
+    if (c.typ() != Typ::Regestr)
+        sw_grzech(L, "Uſuwáć możná ieno z regeſtru álbo ze ſpiſu, nie z: {}.", sw_typ(c));
+    auto &el = c.regestr().elementy();
+    auto it = std::ranges::find_if(el, [&](const W &e) { return sw_rowne_(e, v); });
+    if (it != el.end()) el.erase(it);
+    return W{};
 }
 
 /* ─────────── rody ─────────── */
 
-static int sw_slot(int rod, int pole) {
-    for (int k = 0; k < sw_rod_npol[rod]; k++)
-        if (sw_rod_pola[rod][k] == pole) return k;
-    return -1;
-}
-
-static W sw_rod_nowy(int rod, int n, const int *pola, const W *wart, int L) {
-    Rod *o = (Rod *)sw_alloc(sizeof *o);
-    o->rod = rod;
-    int np = sw_rod_npol[rod];
-    o->pola = (W *)sw_alloc((size_t)(np ? np : 1) * sizeof(W));
-    for (int k = 0; k < np; k++) o->pola[k] = SW_NIC;
-    for (int i = 0; i < n; i++) {
-        int s = sw_slot(rod, pola[i]);
-        if (s < 0) sw_grzech(L, "Ród %s nie ma polá „%s”.", sw_rod_nazwy[rod], sw_pole_nazwy[pola[i]]);
-        o->pola[s] = wart[i];
+/* «nowy Punkt o szerokości 3 i wysokości 4»: R to klasa rodu wydana przez skrybę. */
+template <std::derived_from<Rod> R> W sw_nowy(std::initializer_list<std::pair<int, W>> wartosci, int L) {
+    auto o = std::make_shared<R>();
+    for (const auto &[pole, w] : wartosci) {
+        auto m = o->miejsce(pole);
+        if (!m) sw_grzech(L, "Ród {} nie ma polá „{}”.", o->rodzaj(), sw_pole_nazwy[pole]);
+        o->pole(*m) = w;
     }
-    W w;
-    w.t = T_ROD;
-    w.u.o = o;
-    return w;
+    return W(std::move(o));
 }
 
-static int sw_slot_w(W o, int pole, int L) {
-    if (o.t != T_ROD)
-        sw_grzech(L, "Pole „%s” máią ieno rody, á tu ieſt: %s.", sw_pole_nazwy[pole], sw_typ(o));
-    int s = sw_slot(o.u.o->rod, pole);
-    if (s < 0) sw_grzech(L, "Ród %s nie ma polá „%s”.", sw_rod_nazwy[o.u.o->rod], sw_pole_nazwy[pole]);
-    return s;
+/* «x iest Punktem»: rozpoznanie klasy rodu w biegu (dynamic_cast). */
+template <std::derived_from<Rod> R> W sw_jest_rodu(const W &a) {
+    return sw_sad(a.typ() == Typ::Rod && dynamic_cast<const R *>(a.rzecz()) != nullptr);
 }
 
-/* Miejsce pola liczymy osobno, nim sięgniemy po `o.u.o->pola`: w jednym wyrażeniu C++ wolno
- * najpierw odczytać `o.u.o` — a gdy `o` to nie ród, lecz liczba, pada SIGSEGV, nim
- * sw_slot_w zdąży zgłosić grzech, który próba mogłaby złapać. */
-static W sw_pole(W o, int pole, int L) {
-    int s = sw_slot_w(o, pole, L);
-    return o.u.o->pola[s];
+inline W &sw_pole_ref(const W &o, int pole, int L) {
+    if (o.typ() != Typ::Rod) sw_grzech(L, "Pole „{}” máią ieno rody, á tu ieſt: {}.", sw_pole_nazwy[pole], sw_typ(o));
+    auto m = o.rod().miejsce(pole);
+    if (!m) sw_grzech(L, "Ród {} nie ma polá „{}”.", o.rod().rodzaj(), sw_pole_nazwy[pole]);
+    return o.rod().pole(*m);
 }
 
-static void sw_ustaw_pole(W o, int pole, W v, int L) {
-    int s = sw_slot_w(o, pole, L);
-    o.u.o->pola[s] = v;
-}
+inline W sw_pole(const W &o, int pole, int L) { return sw_pole_ref(o, pole, L); }
+inline void sw_ustaw_pole(const W &o, int pole, const W &v, int L) { sw_pole_ref(o, pole, L) = v; }
 
 /* ─────────── sortowanie (stateczne, przez scalanie) ─────────── */
 
-static int sw_sort_pole, sw_sort_L, sw_sort_mal;
-
-static int sw_sort_cmp(W a, W b) {
-    if (sw_sort_pole >= 0) {
-        a = sw_pole(a, sw_sort_pole, sw_sort_L);
-        b = sw_pole(b, sw_sort_pole, sw_sort_L);
-    }
-    int r = sw_porownaj(a, b, sw_sort_L);
-    return sw_sort_mal ? -r : r;
-}
-
-static void sw_scal(W *a, W *tmp, size_t n) {
+/* Scalanie na miejscu: porządek porównań (a zatem i grzech, gdy rzeczy porównać się nie da)
+ * zawsze ten sam, a rzecz, która rzuci w połowie, zostawia regestr cały, tylko nie dosortowany. */
+template <std::random_access_iterator It, class Mniejsze>
+void sw_scal(It a, std::size_t n, std::vector<W> &tmp, const Mniejsze &mniejsze) {
     if (n < 2) return;
-    size_t m = n / 2;
-    sw_scal(a, tmp, m);
-    sw_scal(a + m, tmp, n - m);
-    size_t i = 0, j = m, k = 0;
-    while (i < m && j < n) tmp[k++] = sw_sort_cmp(a[j], a[i]) < 0 ? a[j++] : a[i++];
+    std::size_t m = n / 2;
+    sw_scal(a, m, tmp, mniejsze);
+    sw_scal(a + static_cast<std::ptrdiff_t>(m), n - m, tmp, mniejsze);
+    std::size_t i = 0, j = m, k = 0;
+    while (i < m && j < n) tmp[k++] = mniejsze(a[j], a[i]) ? a[j++] : a[i++];
     while (i < m) tmp[k++] = a[i++];
     while (j < n) tmp[k++] = a[j++];
-    memcpy(a, tmp, n * sizeof(W));
+    std::copy_n(tmp.begin(), n, a);
 }
 
-static void sw_sortuj(W c, int pole, int malejaco, int L) {
-    if (c.t != T_REGESTR) sw_grzech(L, "Sortowáć możná ieno regeſtr, nie: %s.", sw_typ(c));
-    sw_sort_pole = pole;
-    sw_sort_L = L;
-    sw_sort_mal = malejaco;
-    W *tmp = (W *)sw_alloc(c.u.r->len * sizeof(W));
-    sw_scal(c.u.r->el, tmp, c.u.r->len);
-    free(tmp);
+inline void sw_sortuj(const W &c, int pole, bool malejaco, int L) {
+    if (c.typ() != Typ::Regestr) sw_grzech(L, "Sortowáć możná ieno regeſtr, nie: {}.", sw_typ(c));
+    std::function<bool(const W &, const W &)> mniejsze = [=](const W &x, const W &y) {
+        int r;
+        if (pole >= 0) {
+            W a = sw_pole(x, pole, L);
+            r = sw_porownaj(a, sw_pole(y, pole, L), L);
+        } else {
+            r = sw_porownaj(x, y, L);
+        }
+        return (malejaco ? -r : r) < 0;
+    };
+    auto &el = c.regestr().elementy();
+    std::vector<W> tmp(el.size());
+    sw_scal(el.begin(), el.size(), tmp, mniejsze);
 }
 
 /* ─────────── wejście ─────────── */
 
 /* Słowo z wejścia: liczba, jeśli wygląda na liczbę, inaczej pismo. */
-static W sw_auto(const char *s, size_t n) {
-    size_t a = 0, b = n;
+inline W sw_auto(std::string_view s) {
+    std::size_t a = 0, b = s.size();
     while (a < b && (s[a] == ' ' || s[a] == '\t')) a++;
     while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t')) b--;
     if (a < b && b - a < 60) {
-        char t[64];
-        memcpy(t, s + a, b - a);
-        t[b - a] = 0;
-        int cyfra = 0, obce = 0;
-        for (char *c = t; *c; c++) {
-            if (*c == ',') *c = '.';
-            if (*c >= '0' && *c <= '9') cyfra = 1;
+        std::string t(s.substr(a, b - a));
+        t.resize(std::strlen(t.c_str())); /* jak w C: słowo kończy się na pierwszym znaku zerowym */
+        bool cyfra = false, obce = false;
+        for (char &c : t) {
+            if (c == ',') c = '.';
+            if (c >= '0' && c <= '9') cyfra = true;
             /* strtod czyta i liczby szesnastkowe („0x10”); te są pismem, nie liczbą. */
-            if (*c == 'x' || *c == 'X') obce = 1;
+            if (c == 'x' || c == 'X') obce = true;
         }
         if (cyfra && !obce) {
             char *end;
             errno = 0;
-            long long i = strtoll(t, &end, 10);
+            long long i = std::strtoll(t.c_str(), &end, 10);
             /* Liczba ponad miarę („99999999999999999999”) nie przycina się po cichu do LLONG_MAX. */
             if (*end == 0 && errno != ERANGE) return sw_liczba(i);
-            double f = strtod(t, &end);
+            double f = std::strtod(t.c_str(), &end);
             if (*end == 0) return sw_ulamek(f);
         }
     }
-    return sw_pismo_n(s, n);
+    return sw_pismo(std::string(s));
 }
 
-static W sw_zapytaj(W pytanie) {
-    if (pytanie.t != T_NIC) {
-        W p = sw_napis(pytanie);
-        fwrite(p.u.s->d, 1, p.u.s->len, stdout);
-    }
-    fflush(stdout);
-    char *l = NULL;
-    size_t cap = 0;
-    ssize_t r = getline(&l, &cap, stdin);
-    if (r < 0) {
-        free(l);
-        return SW_NIC;
-    }
-    while (r > 0 && (l[r - 1] == '\n' || l[r - 1] == '\r')) r--;
-    W w = sw_auto(l, (size_t)r);
-    free(l);
-    return w;
-}
-
-static W sw_wczytaj(void) {
-    fflush(stdout);
+/* Wiersz z wejścia razem z końcem «\n»; nic, gdy wejście już wyschło. */
+inline std::optional<std::string> sw_wiersz_wejscia() {
+    std::string l;
     int c;
-    do c = getchar(); while (c == ' ' || c == '\t' || c == '\n' || c == '\r');
-    if (c == EOF) return SW_NIC;
-    Buf b = {0};
-    while (c != EOF && c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-        char ch = (char)c;
-        buf_put(&b, &ch, 1);
-        c = getchar();
+    while ((c = std::getchar()) != EOF) {
+        l += static_cast<char>(c);
+        if (c == '\n') break;
     }
-    W w = sw_auto(b.d, b.len);
-    free(b.d);
-    return w;
+    if (l.empty()) return std::nullopt;
+    return l;
+}
+
+inline W sw_zapytaj(const W &pytanie) {
+    if (pytanie.typ() != Typ::Nic) {
+        W napis = sw_napis(pytanie); /* trzyma pismo przy życiu, póki je piszemy */
+        const std::string &p = napis.pismo().tresc();
+        std::fwrite(p.data(), 1, p.size(), stdout);
+    }
+    std::fflush(stdout);
+    auto l = sw_wiersz_wejscia();
+    if (!l) return W{};
+    while (!l->empty() && (l->back() == '\n' || l->back() == '\r')) l->pop_back();
+    return sw_auto(*l);
+}
+
+inline W sw_wczytaj() {
+    std::fflush(stdout);
+    auto bialy = [](int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    int c;
+    do c = std::getchar();
+    while (bialy(c));
+    if (c == EOF) return W{};
+    std::string slowo;
+    while (c != EOF && !bialy(c)) {
+        slowo += static_cast<char>(c);
+        c = std::getchar();
+    }
+    return sw_auto(slowo);
 }
 
 /* ─────────── pliki ─────────── */
 
+/* Strażnik pliku (RAII): zamyka go sam, choćby po drodze padł grzech. */
+struct ZamknijPlik {
+    void operator()(std::FILE *f) const noexcept { std::fclose(f); }
+};
+using Plik = std::unique_ptr<std::FILE, ZamknijPlik>;
+
+/* Strażnik katalogu (RAII), nie do skopiowania: jeden katalog, jedno zamknięcie. */
+class Katalog {
+public:
+    explicit Katalog(const std::string &sciezka) : d_(opendir(sciezka.c_str())) {}
+    ~Katalog() {
+        if (d_) closedir(d_);
+    }
+    Katalog(const Katalog &) = delete;
+    Katalog &operator=(const Katalog &) = delete;
+    explicit operator bool() const noexcept { return d_ != nullptr; }
+
+    /* Miana wszystkiego w katalogu, bez «.» i «..», po porządku bajtów. */
+    std::vector<std::string> miana() {
+        std::vector<std::string> m;
+        while (dirent *e = readdir(d_)) {
+            std::string_view n = e->d_name;
+            if (n != "." && n != "..") m.emplace_back(n);
+        }
+        std::ranges::sort(m);
+        return m;
+    }
+
+private:
+    DIR *d_;
+};
+
 /* Pismo w roli ścieżki. Znak zerowy w środku uciąłby ją po cichu (C czyta do zera)
  * i program sięgnąłby po cudzy plik — „tajne\0.txt” znaczyłoby „tajne”. */
-static int sw_ma_zero(W path) { return memchr(path.u.s->d, 0, path.u.s->len) != NULL; }
-static const char *sw_sciezka(W p, int L) {
+inline bool sw_ma_zero(const W &path) { return path.pismo().tresc().find('\0') != std::string::npos; }
+inline std::string sw_sciezka(const W &p, int L) {
     W path = sw_napis(p);
     if (sw_ma_zero(path)) sw_grzech(L, "Śćieżká nie może záwieráć znáku zerowego.");
-    return path.u.s->d;
+    return path.pismo().tresc();
 }
 
-static W sw_b_tresc(W p, int L) {
-    const char *path = sw_sciezka(p, L);
-    FILE *f = fopen(path, "rb");
+inline bool sw_jest_katalogiem(const std::string &sciezka) {
+    struct stat st;
+    return stat(sciezka.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+inline W sw_b_tresc(const W &p, int L) {
+    std::string path = sw_sciezka(p, L);
+    Plik f(std::fopen(path.c_str(), "rb"));
     if (!f) {
         /* Ná Windows otworzyć kátálogu iáko pliku nie vdáło ſię wcale,
          * á przecie y tu kázánie o kátálogu prziſtoi, nie o bráku pliku. */
-        struct stat st;
-        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
-            sw_grzech(L, "„%s” ieſt kátálogiem, nie plikiem.", path);
-        sw_grzech(L, "Pliku „%s” nie názleźiono.", path);
+        if (sw_jest_katalogiem(path)) sw_grzech(L, "„{}” ieſt kátálogiem, nie plikiem.", path);
+        sw_grzech(L, "Pliku „{}” nie názleźiono.", path);
     }
-    struct stat st;
-    if (fstat(fileno(f), &st) == 0 && S_ISDIR(st.st_mode)) {
-        fclose(f);
-        sw_grzech(L, "„%s” ieſt kátálogiem, nie plikiem.", path);
-    }
-    Buf b = {0};
-    char t[4096];
-    size_t n;
-    while ((n = fread(t, 1, sizeof t, f)) > 0) buf_put(&b, t, n);
-    if (ferror(f)) {
+    /* Ná Linuxie kátálog otworzyć ſię dá, choć czytáć z niego nie ſpoſób. */
+    if (struct stat st; fstat(fileno(f.get()), &st) == 0 && S_ISDIR(st.st_mode))
+        sw_grzech(L, "„{}” ieſt kátálogiem, nie plikiem.", path);
+    std::string tresc;
+    std::array<char, 4096> t;
+    std::size_t n;
+    while ((n = std::fread(t.data(), 1, t.size(), f.get())) > 0) tresc.append(t.data(), n);
+    if (std::ferror(f.get())) {
         int blad = errno;
-        fclose(f);
-        free(b.d);
-        sw_grzech(L, "Pliku „%s” odczytáć nie ſpoſób: %s.", path, strerror(blad));
+        f.reset();
+        sw_grzech(L, "Pliku „{}” odczytáć nie ſpoſób: {}.", path, std::strerror(blad));
     }
-    fclose(f);
-    W w = sw_pismo_n(b.d ? b.d : "", b.len);
-    free(b.d);
-    return w;
+    return sw_pismo(std::move(tresc));
 }
 
-static W sw_b_wiersze(W p, int L) {
+inline W sw_b_wiersze(const W &p, int L) {
     W t = sw_b_tresc(p, L);
     W w = sw_regestr_nowy();
-    const char *s = t.u.s->d;
-    size_t n = t.u.s->len, a = 0;
-    for (size_t i = 0; i <= n; i++) {
+    std::string_view s = t.pismo().tresc();
+    std::size_t n = s.size(), a = 0;
+    for (std::size_t i = 0; i <= n; i++) {
         if (i == n || s[i] == '\n') {
             if (i == n && a == n) break;
-            size_t e = i;
+            std::size_t e = i;
             if (e > a && s[e - 1] == '\r') e--;
-            sw_wloz(w, sw_pismo_n(s + a, e - a));
+            sw_wloz(w, sw_pismo(std::string(s.substr(a, e - a))));
             a = i + 1;
         }
     }
     return w;
 }
 
-static void sw_zapisz(W tresc, W p, int dopisz, int L) {
-    const char *path = sw_sciezka(p, L);
-    FILE *f = fopen(path, dopisz ? "ab" : "wb");
-    if (!f) sw_grzech(L, "Do pliku „%s” piſáć nie podobná.", path);
-    Buf b = {0};
-    if (tresc.t == T_REGESTR) {
-        for (size_t i = 0; i < tresc.u.r->len; i++) {
-            sw_fmt(&b, tresc.u.r->el[i], 0, 0);
-            buf_str(&b, "\n");
+inline void sw_zapisz(const W &tresc, const W &p, bool dopisz, int L) {
+    std::string path = sw_sciezka(p, L);
+    Plik f(std::fopen(path.c_str(), dopisz ? "ab" : "wb"));
+    if (!f) sw_grzech(L, "Do pliku „{}” piſáć nie podobná.", path);
+    std::string out;
+    if (tresc.typ() == Typ::Regestr) {
+        for (const W &w : tresc.regestr().elementy()) {
+            sw_fmt(out, w, false, 0);
+            out += "\n";
         }
     } else {
-        sw_fmt(&b, tresc, 0, 0);
-        buf_str(&b, "\n");
+        sw_fmt(out, tresc, false, 0);
+        out += "\n";
     }
-    if (b.len) fwrite(b.d, 1, b.len, f);
-    free(b.d);
-    fclose(f);
+    std::fwrite(out.data(), 1, out.size(), f.get());
 }
 
 /* ─────────── uczynki wbudowane ─────────── */
 
-static W sw_b_pierwiastek(W x, int L) {
-    if (!sw_jest_liczba(x)) sw_grzech(L, "Pierwiáſtek dobywá ſię ieno z liczby, nie z: %s.", sw_typ(x));
-    if (sw_d(x) < 0) sw_grzech(L, "Pierwiáſtká z liczby vieymney nie dobędźieſz.");
-    double r = sqrt(sw_d(x));
-    if (x.t == T_LICZBA) {
+inline W sw_b_pierwiastek(const W &x, int L) {
+    if (!x.liczbowa()) sw_grzech(L, "Pierwiáſtek dobywá ſię ieno z liczby, nie z: {}.", sw_typ(x));
+    if (x.d() < 0) sw_grzech(L, "Pierwiáſtká z liczby vieymney nie dobędźieſz.");
+    double r = std::sqrt(x.d());
+    if (x.typ() == Typ::Liczba) {
         /* Liczbę całą daje tylko kwadrat liczby całej. Sprawdzamy w liczbach całych, bo powyżej 2^53
          * (double)x gubi cyfry i sqrt(10^16 + 1) wychodzi okrągłe 10^8. */
-        unsigned long long n = (unsigned long long)x.u.i, k = (unsigned long long)llround(r);
+        auto n = static_cast<unsigned long long>(x.i()), k = static_cast<unsigned long long>(std::llround(r));
         while (k * k > n) k--;
         while ((k + 1) * (k + 1) <= n) k++;
-        if (k * k == n) return sw_liczba((long long)k);
+        if (k * k == n) return sw_liczba(static_cast<long long>(k));
     }
     return sw_ulamek(r);
 }
 
-static W sw_b_abs(W x, int L) {
-    if (x.t == T_LICZBA && x.u.i == LLONG_MIN) return sw_ulamek(-(double)x.u.i);
-    if (x.t == T_LICZBA) return sw_liczba(x.u.i < 0 ? -x.u.i : x.u.i);
-    if (x.t == T_ULAMEK) return sw_ulamek(fabs(x.u.f));
-    sw_grzech(L, "Wártość bezwzględną ma ieno liczbá, nie %s.", sw_typ(x));
-    return SW_NIC;
+inline W sw_b_abs(const W &x, int L) {
+    if (x.typ() == Typ::Liczba && x.i() == LLONG_MIN) return sw_ulamek(-static_cast<double>(x.i()));
+    if (x.typ() == Typ::Liczba) return sw_liczba(x.i() < 0 ? -x.i() : x.i());
+    if (x.typ() == Typ::Ulamek) return sw_ulamek(std::fabs(x.f()));
+    sw_grzech(L, "Wártość bezwzględną ma ieno liczbá, nie {}.", sw_typ(x));
 }
 
 /* Ułamek bez reszty jako liczba cała; zbyt wielki, by się w niej zmieścić, zostaje ułamkiem. */
-static W sw_ulamek_w_liczbe(double f, int L) {
-    if (isnan(f) || isinf(f)) sw_grzech(L, "Niewiádomey ániżeli nieſkończoności w liczbę cáłą nie obróciſz.");
-    if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) return sw_liczba((long long)f);
+inline W sw_ulamek_w_liczbe(double f, int L) {
+    if (std::isnan(f) || std::isinf(f))
+        sw_grzech(L, "Niewiádomey ániżeli nieſkończoności w liczbę cáłą nie obróciſz.");
+    if (f >= -9223372036854775808.0 && f < 9223372036854775808.0) return sw_liczba(static_cast<long long>(f));
     return sw_ulamek(f);
 }
 
-static W sw_b_zaokraglenie(W x, int L) {
-    if (x.t == T_LICZBA) return x;
-    if (x.t == T_ULAMEK) return sw_ulamek_w_liczbe(round(x.u.f), L);
-    sw_grzech(L, "Zaokrąglić możná ieno liczbę, nie %s.", sw_typ(x));
-    return SW_NIC;
+inline W sw_b_zaokraglenie(const W &x, int L) {
+    if (x.typ() == Typ::Liczba) return x;
+    if (x.typ() == Typ::Ulamek) return sw_ulamek_w_liczbe(std::round(x.f()), L);
+    sw_grzech(L, "Zaokrąglić możná ieno liczbę, nie {}.", sw_typ(x));
 }
 
-static W sw_b_calkowita(W x, int L) {
-    if (x.t == T_LICZBA) return x;
-    if (x.t == T_ULAMEK) return sw_ulamek_w_liczbe(trunc(x.u.f), L);
-    sw_grzech(L, "Część cáłkowitą ma ieno liczbá, nie %s.", sw_typ(x));
-    return SW_NIC;
+inline W sw_b_calkowita(const W &x, int L) {
+    if (x.typ() == Typ::Liczba) return x;
+    if (x.typ() == Typ::Ulamek) return sw_ulamek_w_liczbe(std::trunc(x.f()), L);
+    sw_grzech(L, "Część cáłkowitą ma ieno liczbá, nie {}.", sw_typ(x));
 }
 
-static W sw_b_liczbowa(W x, int L) {
-    if (sw_jest_liczba(x)) return x;
-    if (x.t == T_PISMO) {
-        W w = sw_auto(x.u.s->d, x.u.s->len);
-        if (sw_jest_liczba(w)) return w;
-        sw_grzech(L, "„%s” liczbą nie ieſt, choćby ſię zárzekáło.", x.u.s->d);
+inline W sw_b_liczbowa(const W &x, int L) {
+    if (x.liczbowa()) return x;
+    if (x.typ() == Typ::Pismo) {
+        W w = sw_auto(x.pismo().tresc());
+        if (w.liczbowa()) return w;
+        sw_grzech(L, "„{}” liczbą nie ieſt, choćby ſię zárzekáło.", x.pismo().tresc().c_str());
     }
-    sw_grzech(L, "Z rzeczy tákiey (%s) liczby nie wydobędźieſz.", sw_typ(x));
-    return SW_NIC;
+    sw_grzech(L, "Z rzeczy tákiey ({}) liczby nie wydobędźieſz.", sw_typ(x));
 }
 
-static W sw_b_losowa(W a, W b, int L) {
+inline W sw_b_losowa(const W &a, const W &b, int L) {
     long long x = sw_calk(a, L), y = sw_calk(b, L);
-    if (x > y) { long long t = x; x = y; y = t; }
-    /* Rozpiętość liczona bez znaku: od LLONG_MIN do LLONG_MAX to 2^64, czyli 0 po zawinięciu. */
-    unsigned long long span = (unsigned long long)y - (unsigned long long)x + 1;
-    unsigned long long r = ((unsigned long long)random() << 62) ^ ((unsigned long long)random() << 31) ^
-                           (unsigned long long)random();
-    if (span) r %= span;
-    return sw_liczba((long long)((unsigned long long)x + r));
+    if (x > y) std::swap(x, y);
+    return sw_liczba(std::uniform_int_distribution<long long>(x, y)(Bieg::instancja().los));
 }
 
 /* Znak UTF-8 spod `s`: zwraca kod znaku i jego długość w `dl`; -1 dla bajtu, co znakiem nie jest. */
-static int sw_dekoduj(const unsigned char *s, size_t n, size_t *dl) {
-    *dl = 1;
+inline int sw_dekoduj(const unsigned char *s, std::size_t n, std::size_t &dl) {
+    dl = 1;
     if (s[0] < 0x80) return s[0];
-    size_t k = (s[0] & 0xE0) == 0xC0 ? 2 : (s[0] & 0xF0) == 0xE0 ? 3 : (s[0] & 0xF8) == 0xF0 ? 4 : 0;
+    std::size_t k = (s[0] & 0xE0) == 0xC0 ? 2 : (s[0] & 0xF0) == 0xE0 ? 3 : (s[0] & 0xF8) == 0xF0 ? 4 : 0;
     if (!k || n < k) return -1;
     int cp = s[0] & (0x7F >> k);
-    for (size_t i = 1; i < k; i++) {
+    for (std::size_t i = 1; i < k; i++) {
         if ((s[i] & 0xC0) != 0x80) return -1;
         cp = (cp << 6) | (s[i] & 0x3F);
     }
-    *dl = k;
+    dl = k;
     return cp;
 }
 
-static void sw_koduj(Buf *b, int cp) {
-    char t[4];
-    if (cp < 0x80) { t[0] = (char)cp; buf_put(b, t, 1); }
-    else if (cp < 0x800) { t[0] = (char)(0xC0 | (cp >> 6)); t[1] = (char)(0x80 | (cp & 0x3F)); buf_put(b, t, 2); }
-    else {
-        t[0] = (char)(0xE0 | (cp >> 12));
-        t[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-        t[2] = (char)(0x80 | (cp & 0x3F));
-        buf_put(b, t, 3);
+inline void sw_koduj(std::string &out, int cp) {
+    if (cp < 0x80) {
+        out += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        out += static_cast<char>(0xC0 | (cp >> 6));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
     }
 }
 
 /* Wielka (albo mała) para litery z Latin-1 i Latin Extended-A, gdzie leżą litery polskie
  * (ą ć ę ł ń ó ś ź ż), dawne (á é ſ) i sąsiedzkie (ä ö ü č ř…). Bez setlocale: wynik nie zależy
  * od tego, gdzie program puszczono. */
-static int sw_wielka(int c) {
+constexpr int sw_wielka(int c) {
     if (c >= 'a' && c <= 'z') return c - 32;
     if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return c - 0x20;
     if (c == 0xFF) return 0x178;
@@ -1301,7 +1340,7 @@ static int sw_wielka(int c) {
     return c;
 }
 
-static int sw_mala(int c) {
+constexpr int sw_mala(int c) {
     if (c >= 'A' && c <= 'Z') return c + 32;
     if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 0x20;
     if (c == 0x178) return 0xFF;
@@ -1310,59 +1349,60 @@ static int sw_mala(int c) {
     if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) return c & 1 ? c + 1 : c;
     return c;
 }
+static_assert(sw_wielka(0x105) == 0x104 && sw_mala(0x141) == 0x142); /* ą → Ą, Ł → ł */
 
-static W sw_litery(W x, int wielkie, int L) {
-    if (x.t != T_PISMO) sw_grzech(L, "Litery zmieniáć możná ieno w piśmie, nie w: %s.", sw_typ(x));
-    Buf b = {0};
-    const unsigned char *s = (const unsigned char *)x.u.s->d;
-    size_t n = x.u.s->len, i = 0;
+inline W sw_litery(const W &x, bool wielkie, int L) {
+    if (x.typ() != Typ::Pismo) sw_grzech(L, "Litery zmieniáć możná ieno w piśmie, nie w: {}.", sw_typ(x));
+    const std::string &d = x.pismo().tresc();
+    const auto *s = reinterpret_cast<const unsigned char *>(d.data());
+    std::string out;
+    std::size_t n = d.size(), i = 0;
     while (i < n) {
-        size_t dl;
-        int stary = sw_dekoduj(s + i, n - i, &dl), cp = stary;
+        std::size_t dl;
+        int stary = sw_dekoduj(s + i, n - i, dl), cp = stary;
         if (cp >= 0) cp = wielkie ? sw_wielka(cp) : sw_mala(cp);
         /* Znak bez pary (emoji, ß, zły bajt) przechodzi bajt w bajt. */
-        if (cp == stary) buf_put(&b, (const char *)s + i, dl);
-        else sw_koduj(&b, cp);
+        if (cp == stary) out.append(d, i, dl);
+        else sw_koduj(out, cp);
         i += dl;
     }
-    W w = sw_pismo_n(b.d ? b.d : "", b.len);
-    free(b.d);
-    return w;
+    return sw_pismo(std::move(out));
 }
 
-static W sw_b_wielkie(W x, int L) { return sw_litery(x, 1, L); }
-static W sw_b_male(W x, int L) { return sw_litery(x, 0, L); }
+inline W sw_b_wielkie(const W &x, int L) { return sw_litery(x, true, L); }
+inline W sw_b_male(const W &x, int L) { return sw_litery(x, false, L); }
 
-static W sw_b_rozbior(W x, int L) {
+inline bool sw_bialy(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+inline W sw_b_rozbior(const W &x, int) {
     W s = sw_napis(x);
-    (void)L;
     W w = sw_regestr_nowy();
-    const char *d = s.u.s->d;
-    size_t n = s.u.s->len, i = 0;
+    std::string_view d = s.pismo().tresc();
+    std::size_t n = d.size(), i = 0;
     while (i < n) {
-        while (i < n && (d[i] == ' ' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r')) i++;
-        size_t a = i;
-        while (i < n && !(d[i] == ' ' || d[i] == '\t' || d[i] == '\n' || d[i] == '\r')) i++;
-        if (i > a) sw_wloz(w, sw_auto(d + a, i - a));
+        while (i < n && sw_bialy(d[i])) i++;
+        std::size_t a = i;
+        while (i < n && !sw_bialy(d[i])) i++;
+        if (i > a) sw_wloz(w, sw_auto(d.substr(a, i - a)));
     }
     return w;
 }
 
 /* Kawałek pisma bez spacyi po bokach; liczby rozpoznaie sam. */
-static void sw_wloz_kawalek(W w, const char *d, size_t a, size_t b) {
-    while (a < b && (d[a] == ' ' || d[a] == '\t' || d[a] == '\r' || d[a] == '\n')) a++;
-    while (b > a && (d[b - 1] == ' ' || d[b - 1] == '\t' || d[b - 1] == '\r' || d[b - 1] == '\n')) b--;
-    sw_wloz(w, sw_auto(d + a, b - a));
+inline void sw_wloz_kawalek(const W &w, std::string_view d, std::size_t a, std::size_t b) {
+    while (a < b && sw_bialy(d[a])) a++;
+    while (b > a && sw_bialy(d[b - 1])) b--;
+    sw_wloz(w, sw_auto(d.substr(a, b - a)));
 }
 
-static W sw_b_rozciecie(W x, W sep, int L) {
+inline W sw_b_rozciecie(const W &x, const W &sep, int L) {
     W s = sw_napis(x), p = sw_napis(sep);
-    const char *d = s.u.s->d, *q = p.u.s->d;
-    size_t n = s.u.s->len, m = p.u.s->len, a = 0, i = 0;
+    std::string_view d = s.pismo().tresc(), q = p.pismo().tresc();
+    std::size_t n = d.size(), m = q.size(), a = 0, i = 0;
     if (!m) sw_grzech(L, "Rozćinać przez puſte piſmo nie ſpoſób.");
     W w = sw_regestr_nowy();
     while (i + m <= n) {
-        if (!memcmp(d + i, q, m)) {
+        if (d.substr(i, m) == q) {
             sw_wloz_kawalek(w, d, a, i);
             i += m;
             a = i;
@@ -1374,117 +1414,89 @@ static W sw_b_rozciecie(W x, W sep, int L) {
     return w;
 }
 
-static W sw_skrajny(W x, int max, int L) {
-    if (x.t != T_REGESTR) sw_grzech(L, "Skráynego elementu ſzuká ſię w regeſtrze, nie w: %s.", sw_typ(x));
-    if (!x.u.r->len) sw_grzech(L, "Regeſtr puſty — nie máſz z czego wybieráć.");
-    W m = x.u.r->el[0];
-    for (size_t i = 1; i < x.u.r->len; i++) {
-        int c = sw_porownaj(x.u.r->el[i], m, L);
-        if (max ? c > 0 : c < 0) m = x.u.r->el[i];
+inline W sw_skrajny(const W &x, bool najwiekszy, int L) {
+    if (x.typ() != Typ::Regestr) sw_grzech(L, "Skráynego elementu ſzuká ſię w regeſtrze, nie w: {}.", sw_typ(x));
+    const auto &el = x.regestr().elementy();
+    if (el.empty()) sw_grzech(L, "Regeſtr puſty — nie máſz z czego wybieráć.");
+    W m = el[0];
+    for (std::size_t i = 1; i < el.size(); i++) {
+        int c = sw_porownaj(el[i], m, L);
+        if (najwiekszy ? c > 0 : c < 0) m = el[i];
     }
     return m;
 }
 
-static W sw_b_max(W x, int L) { return sw_skrajny(x, 1, L); }
-static W sw_b_min(W x, int L) { return sw_skrajny(x, 0, L); }
+inline W sw_b_max(const W &x, int L) { return sw_skrajny(x, true, L); }
+inline W sw_b_min(const W &x, int L) { return sw_skrajny(x, false, L); }
 
-static W sw_b_kopia(W x, int L) {
-    if (x.t == T_REGESTR) return sw_regestr_z((int)x.u.r->len, x.u.r->el);
-    if (x.t == T_ROD) {
-        int np = sw_rod_npol[x.u.o->rod];
-        Rod *o = (Rod *)sw_alloc(sizeof *o);
-        o->rod = x.u.o->rod;
-        o->pola = (W *)sw_alloc((size_t)(np ? np : 1) * sizeof(W));
-        memcpy(o->pola, x.u.o->pola, (size_t)np * sizeof(W));
-        W w;
-        w.t = T_ROD;
-        w.u.o = o;
-        return w;
-    }
-    if (x.t == T_SPIS) {
-        W w = sw_spis_nowy();
-        for (size_t i = 0; i < x.u.p->len; i++) sw_spis_wloz(w, x.u.p->klucze[i], x.u.p->wart[i], L);
-        return w;
-    }
+/* Płytka kopia regestru, spisu albo rodu (uczynek wirtualny kopia()); reszta się nie zmienia. */
+inline W sw_b_kopia(const W &x, int) {
+    if (x.typ() == Typ::Regestr || x.typ() == Typ::Rod || x.typ() == Typ::Spis) return W(x.rzecz()->kopia());
     return x;
 }
 
-static W sw_b_zlacz(W x, W sep, int L) {
-    if (x.t != T_REGESTR) sw_grzech(L, "Złączáć możná ieno regeſtr, nie: %s.", sw_typ(x));
-    Buf b = {0};
+inline W sw_b_zlacz(const W &x, const W &sep, int L) {
+    if (x.typ() != Typ::Regestr) sw_grzech(L, "Złączáć możná ieno regeſtr, nie: {}.", sw_typ(x));
+    std::string out;
     W s = sw_napis(sep);
-    for (size_t i = 0; i < x.u.r->len; i++) {
-        if (i) buf_put(&b, s.u.s->d, s.u.s->len);
-        sw_fmt(&b, x.u.r->el[i], 0, 0);
+    const auto &el = x.regestr().elementy();
+    for (std::size_t i = 0; i < el.size(); i++) {
+        if (i) out += s.pismo().tresc();
+        sw_fmt(out, el[i], false, 0);
     }
-    W w = sw_pismo_n(b.d ? b.d : "", b.len);
-    free(b.d);
-    return w;
+    return sw_pismo(std::move(out));
 }
 
-/* ─────────── klątwy i rodzaje ─────────── */
-
-static void sw_rzuc(W v, int L) {
-    if (sw_proby_n > 0) {
-        sw_bieda = v;
-        sw_proby_n--;
-        throw SwKlatwa{};
-    }
-    sw_grzech(L, "Klątwá nie zdięta: %s", sw_napis(v).u.s->d);
-}
+/* ─────────── rodzaje ─────────── */
 
 /* Rodzaje: 0 nicość, 1 liczba, 2 ułamek, 3 pismo, 4 regestr, 5 spis, 6 prawda albo fałsz,
- * 7 liczba całkowita, 100 + n — ród o numerze n. */
-static W sw_jest_typu(W a, int rodzaj, int L) {
-    (void)L;
+ * 7 liczba całkowita. Rody rozpoznaje sw_jest_rodu. */
+inline W sw_jest_typu(const W &a, int rodzaj) {
     switch (rodzaj) {
-    case 0: return sw_sad(a.t == T_NIC);
-    case 1: return sw_sad(sw_jest_liczba(a));
-    case 2: return sw_sad(a.t == T_ULAMEK);
-    case 3: return sw_sad(a.t == T_PISMO);
-    case 4: return sw_sad(a.t == T_REGESTR);
-    case 5: return sw_sad(a.t == T_SPIS);
-    case 6: return sw_sad(a.t == T_SAD);
-    case 7: return sw_sad(a.t == T_LICZBA);
-    default: return sw_sad(a.t == T_ROD && a.u.o->rod == rodzaj - 100);
+    case 0: return sw_sad(a.typ() == Typ::Nic);
+    case 1: return sw_sad(a.liczbowa());
+    case 2: return sw_sad(a.typ() == Typ::Ulamek);
+    case 3: return sw_sad(a.typ() == Typ::Pismo);
+    case 4: return sw_sad(a.typ() == Typ::Regestr);
+    case 5: return sw_sad(a.typ() == Typ::Spis);
+    case 6: return sw_sad(a.typ() == Typ::Sad);
+    default: return sw_sad(a.typ() == Typ::Liczba);
     }
 }
 
-static W sw_b_rodzaj(W a, int L) {
-    (void)L;
-    const char *s = sw_typ(a);
-    return sw_pismo_n(s, strlen(s));
-}
+inline W sw_b_rodzaj(const W &a, int) { return sw_pismo(std::string(sw_typ(a))); }
 
 /* ─────────── liczby rzymskie i słowne ─────────── */
 
-static W sw_rzymskie(W a, int L) {
+inline W sw_rzymskie(const W &a, int L) {
     long long n = sw_calk(a, L);
     if (n < 0) sw_grzech(L, "Rzymiánie liczb vieymnych nie ználi.");
-    if (n > 100000) sw_grzech(L, "Liczby %lld Rzymiánie nie piſáli — tyle «M» nie zmieśći żadna kártá.", n);
-    if (n == 0) return sw_pismo_n("nulla", 5);
-    static const int v[] = {1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1};
-    static const char *const r[] = {"M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"};
-    Buf b = {0};
-    for (int i = 0; i < 13; i++)
-        while (n >= v[i]) {
-            buf_str(&b, r[i]);
-            n -= v[i];
+    if (n > 100000) sw_grzech(L, "Liczby {} Rzymiánie nie piſáli — tyle «M» nie zmieśći żadna kártá.", n);
+    if (n == 0) return sw_pismo("nulla");
+    static constexpr std::array<std::pair<int, std::string_view>, 13> znaki{{{1000, "M"}, {900, "CM"}, {500, "D"},
+        {400, "CD"}, {100, "C"}, {90, "XC"}, {50, "L"}, {40, "XL"}, {10, "X"}, {9, "IX"}, {5, "V"}, {4, "IV"}, {1, "I"}}};
+    std::string out;
+    for (const auto &[wartosc, znak] : znaki)
+        while (n >= wartosc) {
+            out += znak;
+            n -= wartosc;
         }
-    W w = sw_pismo_n(b.d, b.len);
-    free(b.d);
-    return w;
+    return sw_pismo(std::move(out));
 }
 
 /* Liczebniki pisane tak, by skryba umiał je przeczytać z powrotem. */
-static const char *const sw_sl_jedn[] = {"", "ieden", "dwá", "trzy", "cztery", "pięć", "ſześć", "ſiedem", "ośiem", "dźiewięć"};
-static const char *const sw_sl_nast[] = {"dźieśięć", "iedenaśćie", "dwánaśćie", "trzynaśćie", "czternaśćie",
-                                         "piętnaśćie", "ſzesnaśćie", "ſiedemnaśćie", "ośiemnaśćie", "dźiewiętnaśćie"};
-static const char *const sw_sl_dzies[] = {"", "", "dwádźieśćiá", "trzydźieśći", "czterdźieśći", "pięćdźieśiąt",
-                                          "ſześćdźieśiąt", "ſiedemdźieśiąt", "ośiemdźieśiąt", "dźiewięćdźieśiąt"};
-static const char *const sw_sl_setki[] = {"", "ſto", "dwieśćie", "trzyſtá", "czteryſtá", "pięćſet",
-                                          "ſześćſet", "ſiedemſet", "ośiemſet", "dźiewięćſet"};
-static const char *const sw_sl_rzedy[][3] = {
+inline constexpr std::array<std::string_view, 10> sw_sl_jedn{"", "ieden", "dwá", "trzy", "cztery", "pięć", "ſześć",
+                                                              "ſiedem", "ośiem", "dźiewięć"};
+inline constexpr std::array<std::string_view, 10> sw_sl_nast{"dźieśięć", "iedenaśćie", "dwánaśćie", "trzynaśćie",
+                                                              "czternaśćie", "piętnaśćie", "ſzesnaśćie",
+                                                              "ſiedemnaśćie", "ośiemnaśćie", "dźiewiętnaśćie"};
+inline constexpr std::array<std::string_view, 10> sw_sl_dzies{"", "", "dwádźieśćiá", "trzydźieśći", "czterdźieśći",
+                                                               "pięćdźieśiąt", "ſześćdźieśiąt", "ſiedemdźieśiąt",
+                                                               "ośiemdźieśiąt", "dźiewięćdźieśiąt"};
+inline constexpr std::array<std::string_view, 10> sw_sl_setki{"", "ſto", "dwieśćie", "trzyſtá", "czteryſtá",
+                                                               "pięćſet", "ſześćſet", "ſiedemſet", "ośiemſet",
+                                                               "dźiewięćſet"};
+inline constexpr std::array<std::array<std::string_view, 3>, 7> sw_sl_rzedy{{
     {"", "", ""},
     {"tyśiąc", "tyśiące", "tyśięcy"},
     {"milion", "miliony", "milionów"},
@@ -1492,20 +1504,20 @@ static const char *const sw_sl_rzedy[][3] = {
     {"bilion", "biliony", "bilionów"},
     {"biliárd", "biliárdy", "biliárdów"},
     {"trylion", "tryliony", "trylionów"},
-};
+}};
 
-static void sw_sl_slowo(Buf *b, const char *s) {
-    if (!*s) return;
-    if (b->len && b->d[b->len - 1] != ' ') buf_str(b, " ");
-    buf_str(b, s);
+inline void sw_sl_slowo(std::string &out, std::string_view s) {
+    if (s.empty()) return;
+    if (!out.empty() && out.back() != ' ') out += ' ';
+    out += s;
 }
 
-static W sw_slownie(W a, int L) {
+inline W sw_slownie(const W &a, int L) {
     long long x = sw_calk(a, L);
-    if (x == 0) return sw_pismo_n("zero", 4);
-    Buf b = {0};
-    unsigned long long n = x < 0 ? 0ULL - (unsigned long long)x : (unsigned long long)x;
-    if (x < 0) buf_str(&b, "minus");
+    if (x == 0) return sw_pismo("zero");
+    std::string out;
+    unsigned long long n = x < 0 ? 0ULL - static_cast<unsigned long long>(x) : static_cast<unsigned long long>(x);
+    if (x < 0) out += "minus";
     unsigned long long dziel = 1;
     int rzad = 0;
     while (n / dziel >= 1000) {
@@ -1513,126 +1525,140 @@ static W sw_slownie(W a, int L) {
         rzad++;
     }
     for (; rzad >= 0; rzad--, dziel /= 1000) {
-        int t = (int)(n / dziel % 1000);
+        int t = static_cast<int>(n / dziel % 1000);
         if (!t) continue;
         if (!(rzad > 0 && t == 1)) {
-            sw_sl_slowo(&b, sw_sl_setki[t / 100]);
+            sw_sl_slowo(out, sw_sl_setki[t / 100]);
             int d = t % 100;
-            if (d >= 10 && d < 20) sw_sl_slowo(&b, sw_sl_nast[d - 10]);
-            else {
-                sw_sl_slowo(&b, sw_sl_dzies[d / 10]);
-                sw_sl_slowo(&b, sw_sl_jedn[d % 10]);
+            if (d >= 10 && d < 20) {
+                sw_sl_slowo(out, sw_sl_nast[d - 10]);
+            } else {
+                sw_sl_slowo(out, sw_sl_dzies[d / 10]);
+                sw_sl_slowo(out, sw_sl_jedn[d % 10]);
             }
         }
         if (rzad > 0) {
             int j = t % 10, d = t % 100;
             int forma = t == 1 ? 0 : (j >= 2 && j <= 4 && !(d >= 12 && d <= 14)) ? 1 : 2;
-            sw_sl_slowo(&b, sw_sl_rzedy[rzad][forma]);
+            sw_sl_slowo(out, sw_sl_rzedy[rzad][forma]);
         }
     }
-    W w = sw_pismo_n(b.d, b.len);
-    free(b.d);
-    return w;
+    return sw_pismo(std::move(out));
 }
 
 /* ─────────── pliki i katalogi ─────────── */
 
-static W sw_b_istnieje(W p, int L) {
-    (void)L;
+inline W sw_b_istnieje(const W &p, int) {
     W path = sw_napis(p);
     struct stat st;
-    return sw_sad(!sw_ma_zero(path) && stat(path.u.s->d, &st) == 0);
+    return sw_sad(!sw_ma_zero(path) && stat(path.pismo().tresc().c_str(), &st) == 0);
 }
 
-static W sw_b_usun_plik(W p, int L) {
-    const char *path = sw_sciezka(p, L);
-    if (remove(path) != 0) sw_grzech(L, "Pliku „%s” vſunąć nie podobná: %s.", path, strerror(errno));
-    return SW_NIC;
+inline W sw_b_usun_plik(const W &p, int L) {
+    std::string path = sw_sciezka(p, L);
+    if (std::remove(path.c_str()) != 0) sw_grzech(L, "Pliku „{}” vſunąć nie podobná: {}.", path, std::strerror(errno));
+    return W{};
 }
 
-static W sw_b_katalog(W p, int L) {
-    W path = sw_napis(p);
-    sw_sciezka(path, L);
-    if (!path.u.s->len) sw_grzech(L, "Kátálog o puſtym miániu záłożony być nie może.");
-    char *d = path.u.s->d;
-    for (size_t i = 1; i <= path.u.s->len; i++) {
-        if (i < path.u.s->len && d[i] != '/') continue;
-        char c = d[i];
-        d[i] = 0;
-        int r = mkdir(d, 0777);
+inline W sw_b_katalog(const W &p, int L) {
+    std::string d = sw_sciezka(p, L);
+    if (d.empty()) sw_grzech(L, "Kátálog o puſtym miániu záłożony być nie może.");
+    for (std::size_t i = 1; i <= d.size(); i++) {
+        if (i < d.size() && d[i] != '/') continue;
+        int r = mkdir(d.substr(0, i).c_str(), 0777);
         int blad = errno;
-        d[i] = c;
-        if (r != 0 && blad != EEXIST)
-            sw_grzech(L, "Kátálogu „%s” záłożyć nie podobná: %s.", d, strerror(blad));
+        if (r != 0 && blad != EEXIST) sw_grzech(L, "Kátálogu „{}” záłożyć nie podobná: {}.", d, std::strerror(blad));
     }
-    struct stat st;
-    if (stat(d, &st) != 0 || !S_ISDIR(st.st_mode))
-        sw_grzech(L, "„%s” ſtoi iuż ná tym mieyſcu, á kátálogiem nie ieſt.", d);
-    return SW_NIC;
+    if (!sw_jest_katalogiem(d)) sw_grzech(L, "„{}” ſtoi iuż ná tym mieyſcu, á kátálogiem nie ieſt.", d);
+    return W{};
 }
 
-static W sw_b_przenies(W a, W b, int L) {
-    const char *z = sw_sciezka(a, L), *dokad = sw_sciezka(b, L);
-    if (rename(z, dokad) != 0) sw_grzech(L, "Pliku „%s” do „%s” przenieść nie podobná: %s.", z, dokad, strerror(errno));
-    return SW_NIC;
+inline W sw_b_przenies(const W &a, const W &b, int L) {
+    std::string z = sw_sciezka(a, L), dokad = sw_sciezka(b, L);
+    if (std::rename(z.c_str(), dokad.c_str()) != 0)
+        sw_grzech(L, "Pliku „{}” do „{}” przenieść nie podobná: {}.", z, dokad, std::strerror(errno));
+    return W{};
 }
 
-static int sw_por_miana(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-
-static W sw_b_zawartosc(W p, int L) {
-    const char *path = sw_sciezka(p, L);
-    DIR *dir = opendir(path);
-    if (!dir) sw_grzech(L, "Kátálogu „%s” przeyrzeć nie podobná: %s.", path, strerror(errno));
-    char **miana = NULL;
-    size_t n = 0, cap = 0;
-    struct dirent *e;
-    while ((e = readdir(dir))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (n == cap) {
-            cap = cap ? cap * 2 : 16;
-            miana = (char **)sw_realloc(miana, cap * sizeof(char *));
-        }
-        miana[n++] = strdup(e->d_name);
-    }
-    closedir(dir);
-    if (n) qsort(miana, n, sizeof(char *), sw_por_miana); /* qsort(NULL, 0…) to w C++ rzecz niedozwolona */
+inline W sw_b_zawartosc(const W &p, int L) {
+    std::string path = sw_sciezka(p, L);
+    Katalog katalog(path);
+    if (!katalog) sw_grzech(L, "Kátálogu „{}” przeyrzeć nie podobná: {}.", path, std::strerror(errno));
     W w = sw_regestr_nowy();
-    for (size_t i = 0; i < n; i++) {
-        sw_wloz(w, sw_pismo_n(miana[i], strlen(miana[i])));
-        free(miana[i]);
-    }
-    free(miana);
+    for (auto &m : katalog.miana()) sw_wloz(w, sw_pismo(std::move(m)));
     return w;
 }
 
 /* ─────────── początek i koniec ─────────── */
 
-static int sw_argc;
-static char **sw_argv;
-
-static void sw_start(int argc, char **argv) {
-    sw_argc = argc;
-    sw_argv = argv;
 #if defined(_WIN32)
-    sw_konsola_utf8(); /* ustawi też sw_ekran */
-#else
-    if (isatty(1)) sw_ekran = 1; /* rura á plik zostaią czyste */
-#endif
-    srandom((unsigned)time(NULL) ^ (unsigned)getpid());
+/* Konsola po ludzku: UTF-8 á końce wierſzów po iednym «\n», iáko na Linuxie. */
+inline int sw_konsola_utf8() {
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+    SetConsoleOutputCP(65001);
+    SetConsoleCP(65001);
+    /* Kody ANSI (0xFFFFFFF5 to STD_OUTPUT_HANDLE): bez tego conhost wydrukowałby
+       «←[2J» zamiast wymazać. Stare konstytucje — puste wiersze, widać wędrowców. */
+    void *uchwyt = GetStdHandle(0xFFFFFFF5ul);
+    unsigned long tryb = 0;
+    if (uchwyt && GetConsoleMode(uchwyt, &tryb)) return SetConsoleMode(uchwyt, tryb | 0x0004) ? 1 : 2;
+    return 0;
 }
+#endif
 
 /* Słowa, z którymi program wywołano (bez miana samego programu). */
-static W sw_b_slowa_wywolania(int L) {
-    (void)L;
+inline W sw_b_slowa_wywolania(int) {
     W w = sw_regestr_nowy();
-    for (int i = 1; i < sw_argc; i++) sw_wloz(w, sw_auto(sw_argv[i], strlen(sw_argv[i])));
+    for (const auto &s : Bieg::instancja().slowa) sw_wloz(w, sw_auto(s));
     return w;
 }
 
-static void sw_koniec(void) { fflush(stdout); }
-
-static void sw_zakoncz(W kod, int L) {
+[[noreturn]] inline void sw_zakoncz(const W &kod, int L) {
     long long k = sw_calk(kod, L);
-    sw_koniec();
-    exit((int)(k & 255));
+    std::fflush(stdout);
+    std::exit(static_cast<int>(k & 255));
 }
+
+/* Obwieszczenie klątwy, której nikt nie zdjął. */
+inline void sw_obwiesc_grzech(const Klatwa &k) {
+    std::fflush(stdout);
+    bool kolor = isatty(2);
+    int w = k.wiersz();
+    std::string out = kolor ? "\x1b[1;31m" : "";
+    if (w >= SW_WIERSZE_PISMA)
+        out += sklad("Grzech śmiertelny w „{}”, wierſzu {}:", sw_pisma[w / SW_WIERSZE_PISMA], w % SW_WIERSZE_PISMA);
+    else
+        out += sklad("Grzech śmiertelny w wierſzu {}:", w);
+    out += kolor ? "\x1b[0m " : " ";
+    out += k.kazanie();
+    out += '\n';
+    std::fwrite(out.data(), 1, out.size(), stderr);
+}
+
+/* Bieg całego programu: przygotowuje bieg, puszcza pismo Waszmości (lambda) i łapie, co spadło. */
+inline int sw_bieg(int argc, char **argv, const std::function<void()> &pismo) {
+    Bieg &bieg = Bieg::instancja();
+#if defined(_WIN32)
+    bieg.ekran = sw_konsola_utf8();
+#else
+    if (isatty(1)) bieg.ekran = 1; /* rura á plik zostaią czyste */
+#endif
+    bieg.start(argc, argv);
+    try {
+        pismo();
+    } catch (const Klatwa &k) {
+        sw_obwiesc_grzech(k);
+        return 1;
+    } catch (const std::bad_alloc &) {
+        std::fflush(stdout);
+        std::fputs("Pamięci zábrákło — ſkárbiec Rzeczypoſpolitey pusty.\n", stderr);
+        return 1;
+    }
+    std::fflush(stdout);
+    return 0;
+}
+
+} // namespace sarmata
+
+using namespace sarmata;
